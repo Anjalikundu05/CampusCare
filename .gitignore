@@ -1,9 +1,17 @@
+# Dependencies
+node_modules/
+
+# Next.js generated files
+.next/
+out/
+build/
+
+# Environment variables
+.env*
+!.env.example
 
 # Local development and MCP configuration
 .vscode/mcp.json
 
 # Playwright MCP generated snapshots
 .playwright-mcp/
-
-# Allow sharing the environment variable template
-!.env.example
