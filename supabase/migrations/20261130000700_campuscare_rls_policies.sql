@@ -1,16 +1,28 @@
 do $$
 declare
-  app_table record;
+  app_table text;
 begin
   for app_table in
-    select table_name
-    from information_schema.tables
-    where table_schema = 'public'
-      and table_type = 'BASE TABLE'
+    select unnest(array[
+      'profiles',
+      'departments',
+      'officer_profiles',
+      'availability_slots',
+      'appointments',
+      'opd_queue_entries',
+      'campus_locations',
+      'responder_duty',
+      'incidents',
+      'incident_events',
+      'escalation_rules',
+      'notifications',
+      'audit_logs',
+      'opd_token_counters'
+    ]::text[])
   loop
     execute format(
       'alter table public.%I enable row level security',
-      app_table.table_name
+      app_table
     );
   end loop;
 end;

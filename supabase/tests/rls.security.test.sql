@@ -136,7 +136,6 @@ declare
   reserved_slot uuid := current_setting('campuscare.sec.slot_reserved')::uuid;
   officer_id uuid := current_setting('campuscare.sec.officer_id')::uuid;
   responder_b uuid := current_setting('campuscare.sec.responder_b')::uuid;
-  inserted public.incidents%rowtype;
   rejected boolean;
   changed integer;
 begin
@@ -227,32 +226,15 @@ begin
   end if;
 
   perform set_config('request.jwt.claim.role', 'service_role', true);
-  insert into public.incidents (
-    id, reporter_id, type, location_id, status, assigned_to, escalation_level,
-    acknowledged_at, resolved_at, reported_at
-  )
-  values (
-    current_setting('campuscare.sec.patient_insert_incident')::uuid,
-    patient_a,
-    'other',
-    location_id,
-    'resolved',
-    responder_b,
-    99,
-    now() - interval '1 day',
-    now() - interval '1 day',
-    now() - interval '1 day'
-  )
-  returning * into inserted;
-
-  if inserted.status <> 'reported'
-    or inserted.assigned_to is not null
-    or inserted.escalation_level <> 0
-    or inserted.acknowledged_at is not null
-    or inserted.resolved_at is not null
-    or inserted.reported_at < now() - interval '1 minute'
-  then
-    raise exception 'caller-set role GUC bypassed patient incident insert safeguards';
+  rejected := false;
+  begin
+    insert into public.incidents (reporter_id, type, location_id)
+    values (patient_a, 'other', location_id);
+  exception when insufficient_privilege then
+    rejected := true;
+  end;
+  if not rejected then
+    raise exception 'authenticated client inserted an incident outside the reporting RPC';
   end if;
 end;
 $patient_tests$;
@@ -463,6 +445,7 @@ begin
   end if;
 
   if has_table_privilege('authenticated', 'public.audit_logs', 'INSERT')
+    or has_table_privilege('authenticated', 'public.incidents', 'INSERT')
     or has_table_privilege('authenticated', 'public.incident_events', 'INSERT')
     or has_column_privilege('authenticated', 'public.notifications', 'title', 'UPDATE')
     or has_column_privilege('authenticated', 'public.incidents', 'short_note', 'UPDATE')

@@ -6,14 +6,8 @@ import {
   Clock3,
   MapPin,
 } from "lucide-react";
-import { connection } from "next/server";
 import { EmptyState } from "@/components/ui-custom/empty-state";
-import { createClient } from "@/lib/supabase/server";
-
-const appointmentStatusLabels = {
-  booked: "Booked",
-  checked_in: "Checked in",
-};
+import { AppointmentActions } from "./appointment-actions";
 
 function formatCampusDate(value, options) {
   return new Intl.DateTimeFormat("en-IN", {
@@ -22,107 +16,81 @@ function formatCampusDate(value, options) {
   }).format(new Date(value));
 }
 
-function QueryError({ children }) {
+export function DashboardError({ children }) {
   return (
     <div
-      className="flex min-h-36 items-start gap-3 rounded-2xl border border-[#f0d7d7] bg-white p-5 text-sm text-text shadow-card"
+      className="flex items-start gap-3 rounded-2xl border border-[#f0d7d7] bg-[#fffafa] p-5"
       role="alert"
     >
-      <CircleAlert
-        aria-hidden="true"
-        className="mt-0.5 shrink-0 text-danger"
-        size={18}
-      />
-      <p className="leading-6">{children}</p>
+      <CircleAlert aria-hidden="true" className="mt-0.5 shrink-0 text-danger" size={18} />
+      <p className="text-sm leading-6 text-text">{children}</p>
     </div>
   );
 }
 
-export function AppointmentOverviewLoading() {
-  return (
-    <div
-      aria-busy="true"
-      aria-label="Loading upcoming appointments"
-      className="space-y-3"
-    >
-      {[0, 1].map((item) => (
-        <div
-          className="h-28 animate-pulse rounded-2xl border border-border bg-white shadow-card"
-          key={item}
-        />
-      ))}
-    </div>
-  );
-}
-
-export async function AppointmentOverview({ patientId }) {
-  await connection();
-  const supabase = await createClient();
-  const now = new Date().toISOString();
-  const { data: appointments, error } = await supabase
-    .from("appointments")
-    .select(
-      "id, reason_category, status, availability_slots!appointments_slot_id_fkey!inner(slot_start, slot_end), officer_profiles!appointments_officer_id_fkey(designation, room_label, departments(name))",
-    )
-    .eq("patient_id", patientId)
-    .in("status", ["booked", "checked_in"])
-    .gte("availability_slots.slot_start", now)
-    .order("slot_start", {
-      referencedTable: "availability_slots",
-      ascending: true,
-    })
-    .limit(5);
-
+export function UpcomingAppointments({ appointments, error, rescheduleError }) {
   if (error) {
-    return (
-      <QueryError>
-        Upcoming appointments could not be loaded right now. Please try again
-        later.
-      </QueryError>
-    );
+    return <DashboardError>Upcoming appointment details could not be loaded. Please try again later.</DashboardError>;
   }
-
-  if (!appointments?.length) {
+  if (!appointments.length) {
     return (
       <EmptyState
-        className="min-h-64"
-        description="When you have a scheduled visit, its date and details will appear here."
+        className="min-h-36 py-5"
+        description="A scheduled campus health-service visit will appear here."
         icon={CalendarDays}
-        title="No upcoming appointments"
+        title="No upcoming appointment"
       />
     );
   }
 
   return (
     <ul className="space-y-3">
-      {appointments.map((appointment) => {
+      {appointments.map((appointment, index) => {
         const slot = appointment.availability_slots;
         const officer = appointment.officer_profiles;
         const department = officer?.departments?.name;
-        const status =
-          appointmentStatusLabels[appointment.status] ?? appointment.status;
+        const room = officer?.room_label;
 
         return (
           <li
-            className="min-w-0 rounded-2xl border border-border bg-white p-5 shadow-card sm:p-6"
+            className="rounded-2xl border border-border bg-white p-5 shadow-card sm:p-6"
+            id={`appointment-${appointment.id}`}
             key={appointment.id}
           >
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div className="min-w-0">
-                <p className="text-sm font-semibold text-text">
-                  {appointment.reason_category}
+                <p className="text-xs font-semibold uppercase tracking-[0.12em] text-primary">
+                  {appointment.status === "checked_in"
+                    ? "Checked in"
+                    : index === 0
+                      ? "Next visit"
+                      : "Upcoming visit"}
                 </p>
-                <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-muted-text">
-                  <span className="inline-flex items-center gap-1.5">
-                    <CalendarDays aria-hidden="true" size={15} />
+                <h3 className="mt-2 text-base font-semibold text-text">
+                  {appointment.reason_category}
+                </h3>
+                <p className="mt-1 text-xs text-muted-text">
+                  {officer?.designation || "Medical officer"}
+                  {department ? ` / ${department}` : ""}
+                </p>
+              </div>
+              <span className="grid size-11 shrink-0 place-items-center rounded-xl bg-primary-soft text-primary">
+                <CalendarDays aria-hidden="true" size={19} />
+              </span>
+            </div>
+
+            <div className="mt-5 grid gap-3 border-t border-border pt-4 sm:grid-cols-2">
+              <div>
+                <p className="text-[11px] font-medium text-muted-text">Date & time</p>
+                <p className="mt-1 flex items-center gap-2 text-sm font-semibold text-text">
+                  <Clock3 aria-hidden="true" className="shrink-0 text-primary" size={15} />
+                  <span>
                     {formatCampusDate(slot.slot_start, {
                       weekday: "short",
                       day: "numeric",
                       month: "short",
                     })}
-                  </span>
-                  <span className="inline-flex items-center gap-1.5">
-                    <Clock3 aria-hidden="true" size={15} />
+                    {" / "}
                     {formatCampusDate(slot.slot_start, {
                       hour: "numeric",
                       minute: "2-digit",
@@ -133,34 +101,23 @@ export async function AppointmentOverview({ patientId }) {
                       minute: "2-digit",
                     })}
                   </span>
-                </div>
+                </p>
               </div>
-              <span className="inline-flex min-h-7 shrink-0 items-center rounded-full bg-primary-soft px-2.5 text-xs font-semibold text-primary">
-                {status}
-              </span>
+              <div>
+                <p className="text-[11px] font-medium text-muted-text">Room</p>
+                <p className="mt-1 flex items-center gap-2 text-sm font-semibold text-text">
+                  <MapPin aria-hidden="true" className="shrink-0 text-primary" size={15} />
+                  {room || "Room details unavailable"}
+                </p>
+              </div>
             </div>
-            {(officer?.designation || department || officer?.room_label) && (
-              <div className="mt-4 flex flex-wrap gap-x-4 gap-y-2 border-t border-border pt-3 text-xs text-muted-text">
-                {officer?.designation && (
-                  <span className="inline-flex items-center gap-1.5">
-                    <Building2 aria-hidden="true" size={14} />
-                    {officer.designation}
-                  </span>
-                )}
-                {department && (
-                  <span className="inline-flex items-center gap-1.5">
-                    <Building2 aria-hidden="true" size={14} />
-                    {department}
-                  </span>
-                )}
-                {officer?.room_label && (
-                  <span className="inline-flex items-center gap-1.5">
-                    <MapPin aria-hidden="true" size={14} />
-                    {officer.room_label}
-                  </span>
-                )}
-              </div>
-            )}
+
+            <AppointmentActions
+              appointmentId={appointment.id}
+              availableSlots={appointment.availableSlots}
+              rescheduleError={rescheduleError}
+              room={room}
+            />
           </li>
         );
       })}
@@ -168,71 +125,113 @@ export async function AppointmentOverview({ patientId }) {
   );
 }
 
-export function PatientActivityLoading() {
-  return (
-    <div
-      aria-busy="true"
-      aria-label="Loading recent activity"
-      className="rounded-2xl border border-border bg-white p-5 shadow-card"
-    >
-      <div className="h-16 animate-pulse rounded-xl bg-[#f3faf7]" />
-    </div>
-  );
-}
-
-export async function PatientActivity({ patientId }) {
-  const supabase = await createClient();
-  const { data: notifications, error } = await supabase
-    .from("notifications")
-    .select("id, title, body, created_at")
-    .eq("user_id", patientId)
-    .order("created_at", { ascending: false })
-    .limit(4);
-
+export function RecentVisits({ visits, error }) {
   if (error) {
-    return (
-      <QueryError>
-        Recent activity could not be loaded right now. Please try again later.
-      </QueryError>
-    );
+    return <DashboardError>Recent visit history could not be loaded. Please try again later.</DashboardError>;
   }
-
-  if (!notifications?.length) {
+  if (!visits.length) {
     return (
       <EmptyState
-        className="min-h-52"
-        description="Service updates and account activity will appear here when available."
-        icon={Bell}
-        title="No recent activity"
+        className="min-h-36 py-5"
+        description="Completed campus health-service visits will appear here."
+        icon={Building2}
+        title="No completed visits yet"
       />
     );
   }
 
   return (
-    <ol className="space-y-3">
+    <div className="overflow-hidden rounded-2xl border border-border bg-white shadow-card">
+      <div className="overflow-x-auto">
+        <table className="w-full min-w-[560px] border-collapse text-left">
+          <thead>
+            <tr className="border-b border-border bg-[#fafcfb] text-[11px] font-semibold text-muted-text">
+              <th className="px-5 py-3">Date</th>
+              <th className="px-5 py-3">Department</th>
+              <th className="px-5 py-3">Officer</th>
+              <th className="px-5 py-3">Status</th>
+            </tr>
+          </thead>
+          <tbody>
+            {visits.map((visit) => (
+              <tr className="border-b border-border last:border-0" key={visit.id}>
+                <td className="whitespace-nowrap px-5 py-4 text-xs font-medium text-text">
+                  {formatCampusDate(visit.availability_slots.slot_start, {
+                    day: "numeric",
+                    month: "short",
+                    year: "numeric",
+                  })}
+                </td>
+                <td className="px-5 py-4 text-xs text-text">
+                  {visit.officer_profiles?.departments?.name || "Not recorded"}
+                </td>
+                <td className="px-5 py-4 text-xs text-text">
+                  {visit.officer_profiles?.designation || "Medical officer"}
+                </td>
+                <td className="px-5 py-4">
+                  <span className="rounded-full bg-primary-soft px-2.5 py-1 text-[10px] font-semibold text-primary">
+                    Completed
+                  </span>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+export function PatientNotifications({ notifications, error }) {
+  if (error) {
+    return <DashboardError>Notifications could not be loaded. Please try again later.</DashboardError>;
+  }
+  if (!notifications.length) {
+    return (
+      <EmptyState
+        className="min-h-36 py-5"
+        description="Campus service updates will appear here when available."
+        icon={Bell}
+        title="You're all caught up"
+      />
+    );
+  }
+
+  return (
+    <ul className="divide-y divide-border">
       {notifications.map((notification) => (
-        <li
-          className="rounded-2xl border border-border bg-white p-4 shadow-card"
-          key={notification.id}
-        >
-          <p className="text-sm font-semibold text-text">{notification.title}</p>
-          <p className="mt-1 break-words text-xs leading-5 text-muted-text">
-            {notification.body}
-          </p>
-          <time
-            className="mt-3 block text-[11px] text-muted-text"
-            dateTime={notification.created_at}
-          >
-            {formatCampusDate(notification.created_at, {
-              day: "numeric",
-              month: "short",
-              year: "numeric",
-              hour: "numeric",
-              minute: "2-digit",
-            })}
-          </time>
+        <li className="flex gap-3 py-3 first:pt-0 last:pb-0" key={notification.id}>
+          <span className={`mt-0.5 grid size-8 shrink-0 place-items-center rounded-lg ${notification.read_at ? "bg-[#f3f6f4] text-muted-text" : "bg-primary-soft text-primary"}`}>
+            <Bell aria-hidden="true" size={15} />
+          </span>
+          <div className="min-w-0 flex-1">
+            <div className="flex items-start justify-between gap-2">
+              <p className="break-words text-xs font-semibold leading-5 text-text">{notification.title}</p>
+              {!notification.read_at ? (
+                <span aria-label="Unread" className="mt-1.5 size-2 shrink-0 rounded-full bg-primary" />
+              ) : null}
+            </div>
+            <p className="mt-1 break-words text-xs leading-5 text-muted-text">{notification.body}</p>
+            <time className="mt-2 block text-[10px] text-muted-text" dateTime={notification.created_at}>
+              {formatCampusDate(notification.created_at, {
+                day: "numeric",
+                month: "short",
+                hour: "numeric",
+                minute: "2-digit",
+              })}
+            </time>
+          </div>
         </li>
       ))}
-    </ol>
+    </ul>
+  );
+}
+
+export function DashboardSectionLoading({ className = "h-48" }) {
+  return (
+    <div
+      aria-busy="true"
+      className={`animate-pulse rounded-2xl border border-border bg-white shadow-card ${className}`}
+    />
   );
 }

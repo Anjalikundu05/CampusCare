@@ -62,16 +62,45 @@ Neither view grants clients write access.
 | `opd_queue_entries_admin_all` | An admin can read and manage all queue entries. |
 | `queue_board` view | Anonymous and authenticated visitors can read today's token number, status, and officer room for the waiting-room TV. It deliberately contains no patient ID, name, or other identifying field; the base queue table remains unavailable to anonymous users. |
 
+`get_patient_dashboard_queue()` derives the patient from `auth.uid()`, rejects
+non-patient callers, and returns at most that patient's active queue entry for
+the current campus date. Queue position is counted within the assigned officer's
+queue. Estimated wait uses that officer's average completed service duration
+(`called_at` to `completed_at`) from the preceding 30 days; it returns `NULL`
+when no completed timing history exists instead of substituting a made-up
+duration. The function does not accept a patient ID from the client.
+
 ## Emergency coordination
 
 | Policy | Plain-English explanation |
 | --- | --- |
 | `incidents_patient_read_own` | A patient can read incidents they reported. |
-| `incidents_patient_create_own` | A patient can create an incident only with themselves as the reporter. The `incidents_guard_patient_insert` trigger forces the initial status to `reported` and clears assignment, escalation, and response timestamps so a patient cannot assign or resolve an incident at creation time. |
+| Patient reporting RPC | Authenticated clients have no direct `INSERT` privilege or patient insert policy on `incidents`. Patient reports must use `report_patient_incident()`, which derives the reporter from `auth.uid()`, serializes submissions, enforces the three-open-incident limit, routes to an on-duty responder or authorized admin, and creates the assignee notification in one database transaction. |
 | `incidents_assigned_responder_read` | A responder can read only incidents assigned to their own user ID. |
 | `incidents_assigned_responder_update` | A responder can update an incident only while it is assigned to them, and the updated row must remain assigned to them. The `incidents_guard_responder_update` trigger further limits a responder to changing the status field. |
 | `incidents_admin_all` | An admin can read every incident and is allowed to update incident status regardless of reporter or assignment. |
 | `incident_events_read_parent` | A user can read an incident's event history only if the `incidents` policies let them read that parent incident. No authenticated client has insert, update, or delete privileges on event rows; the status-change trigger writes events on the server side. |
+
+`get_patient_incident_summary(uuid)` is a security-definer read RPC that returns
+only the authenticated patient's own incident. It reveals a responder's first
+name only when the assignee's profile is a responder. The patient status page
+subscribes to the incident and event tables through the existing Realtime
+publication and reloads this authorized summary after changes.
+
+The responder console migration adds `get_responder_incidents(boolean, uuid)`,
+which derives the responder from `auth.uid()` and returns only incidents
+currently assigned to that responder. Reporter name and phone are returned
+only by this restricted projection; the profile directory continues to omit
+phone numbers. The responder detail page reads event rows through the existing
+parent-incident RLS policy.
+
+Responder actions call `update_responder_incident_status(uuid, text, text,
+text)`. The function verifies the responder role and current assignment, locks
+the incident row, and permits only the next valid transition. Resolution
+requires one supported outcome category; an optional short non-clinical note is
+stored with the resolution and copied into the existing status-change event
+metadata. Direct responder table updates are also checked by the incident
+update trigger and cannot bypass transition rules.
 
 ## Duty, escalation, notifications, and audit
 
@@ -79,8 +108,12 @@ Neither view grants clients write access.
 | --- | --- |
 | `responder_duty_responder_read_own` | A responder can read only duty shifts where `responder_id` is their own user ID. |
 | `responder_duty_admin_all` | An admin can create, read, change, and remove any responder duty row. |
+| `get_responder_duty_status()` | Returns only the authenticated responder's current duty state and the database clock used for that calculation. |
+| `set_responder_duty(boolean, timestamptz)` | A responder can start a shift with an explicit future end time or end their active shifts. Ending duty and reassigning unacknowledged incidents run in one transaction. |
 | `escalation_rules_responder_read` | Responders can read the shared escalation rules. These rules have no responder-specific owner column, so “own” means the rules applicable to the responder role rather than rows assigned to one responder. |
 | `escalation_rules_admin_all` | An admin can create, read, change, and remove escalation rules. |
+| `save_escalation_rules(incident_type, jsonb)` | An authenticated administrator can atomically save one complete rule group. The database enforces supported target roles, 30–900 second timeouts, and contiguous levels. |
+| `process_escalations()` | The service role and trusted PostgreSQL scheduler can process overdue, unacknowledged incidents. Authenticated client roles cannot execute the processor. |
 | `notifications_read_own` | A signed-in user can read only notifications addressed to their own user ID. |
 | `notifications_update_own` | A user can update only their own notification rows. Column grants limit that update to `read_at`, so notification contents and ownership cannot be rewritten by the user. |
 | `audit_logs_admin_read` | An admin can read audit logs. Authenticated users cannot insert, change, or delete audit rows; trusted server-side code using the service role writes them. |
@@ -92,14 +125,39 @@ table grants. The `next_token()` security-definer function and trusted
 server-side code handle counter access; clients cannot read or edit its rows
 directly.
 
+## Responder console migration
+
+`20261130001200_responder_console.sql` adds the resolution category and
+non-clinical note, secure responder read/action functions, and atomic duty
+management. Starting or ending duty and patient incident assignment share a
+transaction-scoped advisory lock so an incident report cannot race an
+off-duty reassignment. Unacknowledged incidents are reassigned using the
+existing `priority_order`, `shift_start`, and duty-row ordering; if no responder
+is eligible, the existing earliest-created admin fallback is notified. If no
+fallback exists, the transaction fails rather than committing a silent
+unassigned incident. Acknowledged incidents are left untouched.
+
+`process_escalations()` takes the same transaction-scoped assignment lock as
+incident reporting and responder duty changes before locking candidate
+incidents. It uses the incident report time for level one and the most recent
+escalation event time for later levels, then atomically updates the assignee,
+event history, and notifications. The full scheduler behavior and isolated
+security test are documented in [the escalation engine guide](./escalation-engine.md).
+
+The migration renames the original patient reporting function and wraps it
+with the shared assignment lock; the original report validation, idempotency,
+and notification logic remains in the renamed implementation.
+
 ## RLS tests
 
-Run both scripts against a local Supabase-compatible database after applying
+Run the scripts against a local Supabase-compatible database after applying
 migrations:
 
 ```powershell
 psql -X -v ON_ERROR_STOP=1 -f supabase\tests\rls.test.sql
 psql -X -v ON_ERROR_STOP=1 -f supabase\tests\rls.security.test.sql
+psql -X -v ON_ERROR_STOP=1 -f supabase\tests\responder_console_security.test.sql
+psql -X -v ON_ERROR_STOP=1 -f supabase\tests\escalation_engine_security.test.sql
 ```
 
 `rls.test.sql` creates two temporary patients and asserts Patient A can read
@@ -113,3 +171,9 @@ and roll back their test fixtures. The isolated PostgreSQL harness sets
 `request.jwt.claim.*` values to emulate the trusted claims Supabase Auth and
 PostgREST supply; these tests verify RLS behavior under those claims, not JWT
 signature validation.
+
+`responder_console_security.test.sql` exercises responder-only RPC access,
+assignment isolation, safe off-duty reassignment and notification, admin
+fallback, allowed and rejected status transitions, resolution outcomes,
+event-history data, and resolved-history visibility. It rolls back all
+fixtures and must not be run against a hosted project.

@@ -1,5 +1,11 @@
-import { redirect } from "next/navigation";
+import { LandingPage } from "@/components/landing/landing-page";
 
-export default function Home() {
-  redirect("/design-system");
+export const metadata = {
+  title: "CampusCare | Campus healthcare, connected",
+  description:
+    "Coordinate campus health appointments, OPD queues, and emergency response through one accessible platform.",
+};
+
+export default function HomePage() {
+  return <LandingPage />;
 }
