@@ -25,16 +25,41 @@ for the complete live snapshot.
 
 ## Production browser smoke check
 
-Two `vercel --prod --yes` attempts created
-`https://campuscare-qb0kym73f-parulrana1355-3354s-projects.vercel.app` and
-`https://campuscare-2frvyuzbl-parulrana1355-3354s-projects.vercel.app`.
-Both deployment records report `BLOCKED` even though each build record is
-`READY`. The stable alias
-`https://campuscare-indol.vercel.app` still points to the previous deployment,
-and the new deployment page says “Deployment is building.” Therefore the
-`/`, `/queue-board`, and `/demo` smoke checks and Patient/Admin demo logins
-could not be verified against this release. Do not treat those checks as
-passed until Vercel makes the deployment available and promotes it.
+**Run date:** 2026-12-03
+
+**Production URL:** <https://campuscare-indol.vercel.app>
+
+The latest Vercel Production deployment is `READY` and aliased to the URL
+above. The required Production environment variable names were present in
+`vercel env ls production`; secret values were not printed. `NEXT_PUBLIC_SITE_URL`
+was verified as `https://campuscare-indol.vercel.app`.
+
+| Route or flow | Result | Verification |
+| --- | --- | --- |
+| `/` | PASS | Landing page and live service strip loaded. Live data showed a 16-minute average OPD wait and one responder on duty. No application console errors or 500 responses were observed. |
+| `/queue-board` | PASS | Loaded without login. The live `queue_board` Supabase request returned 200 and the page showed the empty-queue state. No application console errors or 500 responses were observed. |
+| `/demo` | PASS | Demo role chooser loaded with no application console errors. |
+| Patient | PASS | One-click login reached `/patient`; live summary showed 1 upcoming appointment, 3 term visits, and 4 unread notifications. |
+| OPD Desk | PASS | One-click login reached `/desk`; live dashboard showed the queue and completed-appointment sections, including 5 completed visits. |
+| Responder | PASS | One-click login reached `/responder`; 6 assigned active incidents and responder history were available. |
+| Administrator | PASS | One-click login reached `/admin`; live analytics rendered 9 Recharts SVG surfaces, with live user, appointment, queue, and incident data. No application console or visible RPC errors were observed. |
+
+Responsive landing-page screenshots were captured at 1440 × 900 and 390 × 844.
+At 390px, the page had no horizontal overflow.
+
+### Production follow-ups
+
+- The landing page currently reports that verified campus emergency contacts
+  are not configured. Do not treat emergency phone contact display as verified
+  until the project data/configuration contains a confirmed campus number.
+- `/queue-board` and authenticated dashboard routes display the browser title
+  `CampusCare Design System`, although their page content loads correctly.
+- Supabase Auth URL Configuration is not readable through the available
+  project tools. Confirm/set these values in Supabase Dashboard → Authentication
+  → URL Configuration:
+  - **Site URL:** `https://campuscare-indol.vercel.app`
+  - **Redirect URL:** `https://campuscare-indol.vercel.app/auth/callback`
+  - **Redirect URL:** `https://campuscare-indol.vercel.app/**`
 
 ## Scope notes
 
