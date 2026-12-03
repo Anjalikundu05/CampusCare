@@ -23,6 +23,17 @@ public base tables with RLS enabled, 34 public policies, the two active
 `public.test` table is absent. See the [database audit](./database-audit.md)
 for the complete live snapshot.
 
+## Production browser smoke check
+
+The requested `vercel --prod` deployment created
+`https://campuscare-qb0kym73f-parulrana1355-3354s-projects.vercel.app`, but
+Vercel reports the deployment state as `BLOCKED` even though its build record
+is `READY`. The public deployment page still says “Deployment is building.”
+The new deployment has not been promoted to the stable production alias, so
+the `/`, `/queue-board`, and `/demo` smoke checks and Patient/Admin demo logins
+could not be verified against this release. Do not treat those checks as
+passed until Vercel unblocks and promotes the deployment.
+
 ## Scope notes
 
 The SQL security tests under `supabase/tests/` are intended for an isolated
