@@ -25,14 +25,16 @@ for the complete live snapshot.
 
 ## Production browser smoke check
 
-The requested `vercel --prod` deployment created
-`https://campuscare-qb0kym73f-parulrana1355-3354s-projects.vercel.app`, but
-Vercel reports the deployment state as `BLOCKED` even though its build record
-is `READY`. The public deployment page still says “Deployment is building.”
-The new deployment has not been promoted to the stable production alias, so
-the `/`, `/queue-board`, and `/demo` smoke checks and Patient/Admin demo logins
+Two `vercel --prod --yes` attempts created
+`https://campuscare-qb0kym73f-parulrana1355-3354s-projects.vercel.app` and
+`https://campuscare-2frvyuzbl-parulrana1355-3354s-projects.vercel.app`.
+Both deployment records report `BLOCKED` even though each build record is
+`READY`. The stable alias
+`https://campuscare-indol.vercel.app` still points to the previous deployment,
+and the new deployment page says “Deployment is building.” Therefore the
+`/`, `/queue-board`, and `/demo` smoke checks and Patient/Admin demo logins
 could not be verified against this release. Do not treat those checks as
-passed until Vercel unblocks and promotes the deployment.
+passed until Vercel makes the deployment available and promotes it.
 
 ## Scope notes
 
