@@ -33,6 +33,13 @@ export default function LoginPage({ searchParams }) {
           >
             Create an account
           </Link>
+          {" · "}
+          <Link
+            className="font-semibold text-[#1f9d74] hover:text-[#187f5e]"
+            href="/demo"
+          >
+            Try a demo account
+          </Link>
         </>
       }
     >

@@ -1,7 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { useActionState } from "react";
+import { Eye, EyeOff } from "lucide-react";
+import { useActionState, useState } from "react";
 import { useFormStatus } from "react-dom";
 import {
   registerAction,
@@ -101,6 +102,7 @@ function PasswordConfirmation({ error }) {
 
 export function LoginForm({ callbackError }) {
   const [state, action] = useActionState(signInAction, initialState);
+  const [passwordVisible, setPasswordVisible] = useState(false);
   const callbackMessage =
     callbackError === "profile"
       ? "Your email is confirmed, but your campus profile is not ready. Please contact campus support."
@@ -144,18 +146,33 @@ export function LoginForm({ callbackError }) {
         id="password"
         label="Password"
       >
-        <input
-          aria-describedby={
-            state.fieldErrors?.password ? "password-error" : undefined
-          }
-          aria-invalid={Boolean(state.fieldErrors?.password)}
-          autoComplete="current-password"
-          className={inputClassName}
-          id="password"
-          name="password"
-          required
-          type="password"
-        />
+        <div className="relative">
+          <input
+            aria-describedby={
+              state.fieldErrors?.password ? "password-error" : undefined
+            }
+            aria-invalid={Boolean(state.fieldErrors?.password)}
+            autoComplete="current-password"
+            className={`${inputClassName} pr-12`}
+            id="password"
+            name="password"
+            required
+            type={passwordVisible ? "text" : "password"}
+          />
+          <button
+            aria-controls="password"
+            aria-label={passwordVisible ? "Hide password" : "Show password"}
+            className="absolute inset-y-0 right-1 flex min-h-11 min-w-11 items-center justify-center rounded-lg text-[#71817b] hover:text-[#32443e] focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#1f9d74]"
+            onClick={() => setPasswordVisible((visible) => !visible)}
+            type="button"
+          >
+            {passwordVisible ? (
+              <EyeOff aria-hidden="true" size={18} />
+            ) : (
+              <Eye aria-hidden="true" size={18} />
+            )}
+          </button>
+        </div>
       </Field>
       <div className="-mt-2 flex justify-end">
         <Link

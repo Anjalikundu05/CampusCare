@@ -11,6 +11,19 @@ links return through this route. Password recovery continues to
 `/reset-password`; confirmed sign-ins are routed using the role read from the
 authenticated user's `profiles` row.
 
+For the current Vercel Production deployment, set `NEXT_PUBLIC_SITE_URL` to
+`https://campuscare-indol.vercel.app`. In Supabase Dashboard → Authentication
+→ URL Configuration, use:
+
+- **Site URL:** `https://campuscare-indol.vercel.app`
+- **Redirect URLs:** `https://campuscare-indol.vercel.app/auth/callback`
+- **Redirect URLs:** `https://campuscare-indol.vercel.app/**`
+
+Keep the local development origin (`http://localhost:3001/auth/callback`) in
+the allowlist when local email-confirmation and password-recovery testing is
+needed. Use the exact current Vercel production alias if the deployment domain
+changes.
+
 Self-registration accepts only campus profile details already supported by the
 database trigger. It does not accept a role: new profiles are assigned
 `patient` by the database. Staff roles must be assigned through trusted

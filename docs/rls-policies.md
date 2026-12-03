@@ -6,6 +6,16 @@ operations a database role may attempt; each policy then limits which rows that
 role can access. The `service_role` is trusted server-side only and must never
 be exposed to a browser.
 
+## Verified hosted coverage
+
+The hosted project was checked read-only on 2026-12-03: all 15 public base
+tables have RLS enabled, the catalog reports 34 public policies, and there are
+no RLS-disabled public tables. `opd_token_counters` intentionally has no
+client-facing policy or table grant; trusted database functions handle its
+access. The earlier unprotected `public.test` table has been removed. See the
+[database audit](./database-audit.md) for the complete migration and cron
+snapshot.
+
 ## Role helper and profile protection
 
 `public.current_role()` looks up the signed-in user's role in `profiles` using
@@ -18,19 +28,31 @@ execute it.
 | --- | --- |
 | `profiles_read_own_or_admin` | A user can read their own profile. An admin can read every profile. Other staff do not get unrestricted profile rows. |
 | `profiles_update_own_or_admin` | A user can update their own profile and an admin can update any profile. The `profiles_prevent_self_role_change` trigger rejects a user's attempt to change their own role; an admin or trusted service-role operation can change it. |
-| `profile_directory` view | Medical officers see basic fields for patients with appointments or queue entries assigned to that officer. The OPD desk sees basic fields for patients with appointments or queue entries for today. Responders see basic fields for patients who reported incidents assigned to them. The view omits email and phone; it does not grant staff direct access to other patients' full profile rows. |
+| `profile_directory` view | Medical officers see the four directory fields for patients with appointments dated today or later, or queue entries dated today, linked to their officer profile. The OPD desk sees today's appointment and queue patients, including same-day completed queue entries. Responders see those fields only for currently assigned, active incidents. The view omits email and phone; it does not grant staff direct access to other patients' full profile rows. |
 
 The fields exposed by `profile_directory` are the patient's ID, name, college
-ID, and department/hostel. It is a view, not a table, and it is only granted to
-authenticated users.
+ID, and department/hostel. It is a view, not a table. The migration grants
+`SELECT` to authenticated users and revokes it from `PUBLIC` and `anon`.
+Privileged owner and `service_role` grants can vary by Supabase project's
+default privileges and must be confirmed from that project's catalog.
 
 Both views use PostgreSQL's default security-definer behavior (`reloptions` is
 empty, so `security_invoker` is not enabled). Their queries therefore execute
 with the view owner's table privileges rather than relying on base-table RLS.
-`profile_directory` limits rows by `current_role()`, `auth.uid()`, and the
-specific appointment, queue, or incident relationship. `queue_board` is
-intentionally public, but selects only today's token number, status, and room.
-Neither view grants clients write access.
+`profile_directory` independently scopes rows by `current_role()`, `auth.uid()`,
+and role-specific appointment, queue, or incident conditions. The view keeps
+the four-column projection; it does not grant staff broader access to profile
+columns or base tables. `queue_board` is intentionally public, but selects
+only today's token number, status, and room. Neither view grants clients write
+access.
+
+Officer appointment table reads are limited to slots dated today or later in
+Asia/Kolkata. Officer queue reads and OPD desk queue reads are limited to
+today's queue date. These base-table policies return all same-day queue
+statuses, including completed entries required by desk operations. On a
+historical officer schedule week, availability slots remain visible, including
+their booked/reserved state, but appointment rows and patient details are not
+returned.
 
 ## Reference data and appointment scheduling
 
@@ -46,9 +68,9 @@ Neither view grants clients write access.
 | `availability_slots_officer_write_own` | A medical officer can create, change, or remove availability slots only when the slot belongs to their own officer profile. |
 | `availability_slots_admin_all` | An admin can manage all availability slots. |
 | `appointments_patient_read_own` | A patient can read only appointments whose `patient_id` is their own user ID. |
-| `appointments_officer_read_own` | A medical officer can read appointments assigned to their own officer profile. |
+| `appointments_officer_read_own` | A medical officer can read appointments assigned to their own officer profile only when the slot date is today or later in Asia/Kolkata. |
 | `appointments_desk_read_today` | The OPD desk can read appointments whose availability slot falls on today's date in the campus timezone (Asia/Kolkata). |
-| `appointments_patient_create_own` | A patient may create an appointment only for themselves. `book_appointment()` validates and atomically reserves the slot; the `appointments_guard_patient_insert` trigger also restricts any patient insert to their own new booked appointment and a matching reserved slot. |
+| `appointments_patient_create_own` | A patient may create only their own booked appointment. The insert guard applies the same allowed reason categories and short non-clinical note choices as `book_appointment()` and requires a reserved slot for that officer. `book_appointment()` remains the normal path and atomically reserves the slot. |
 | `appointments_patient_cancel_own` | A patient may change their own booked or checked-in appointment to `cancelled`; they cannot use that update path to change its owner or other appointment details. |
 | `appointments_admin_all` | An admin can read and manage all appointment rows. |
 
@@ -57,8 +79,8 @@ Neither view grants clients write access.
 | Policy | Plain-English explanation |
 | --- | --- |
 | `opd_queue_entries_patient_read_own` | A patient can see only their own queue entries. |
-| `opd_queue_entries_officer_read_own` | A medical officer can see queue entries assigned to their own officer profile. |
-| `opd_queue_entries_desk_all` | The OPD desk can read and manage all queue entries. |
+| `opd_queue_entries_officer_read_own` | A medical officer can see entries assigned to their own officer profile for today's campus queue date, with no status restriction. |
+| `opd_queue_entries_desk_all` | The OPD desk can read and manage entries for today's campus queue date across officers, including completed entries. Direct inserts and updates must also remain on today's queue date. |
 | `opd_queue_entries_admin_all` | An admin can read and manage all queue entries. |
 | `queue_board` view | Anonymous and authenticated visitors can read today's token number, status, and officer room for the waiting-room TV. It deliberately contains no patient ID, name, or other identifying field; the base queue table remains unavailable to anonymous users. |
 
@@ -127,7 +149,7 @@ directly.
 
 ## Responder console migration
 
-`20261130001200_responder_console.sql` adds the resolution category and
+`20261202045254_responder_console.sql` adds the resolution category and
 non-clinical note, secure responder read/action functions, and atomic duty
 management. Starting or ending duty and patient incident assignment share a
 transaction-scoped advisory lock so an incident report cannot race an
@@ -156,6 +178,8 @@ migrations:
 ```powershell
 psql -X -v ON_ERROR_STOP=1 -f supabase\tests\rls.test.sql
 psql -X -v ON_ERROR_STOP=1 -f supabase\tests\rls.security.test.sql
+psql -X -v ON_ERROR_STOP=1 -f supabase\tests\profile_directory_access.test.sql
+psql -X -v ON_ERROR_STOP=1 -f supabase\tests\staff_history_access.test.sql
 psql -X -v ON_ERROR_STOP=1 -f supabase\tests\responder_console_security.test.sql
 psql -X -v ON_ERROR_STOP=1 -f supabase\tests\escalation_engine_security.test.sql
 ```
@@ -177,3 +201,139 @@ assignment isolation, safe off-duty reassignment and notification, admin
 fallback, allowed and rejected status transitions, resolution outcomes,
 event-history data, and resolved-history visibility. It rolls back all
 fixtures and must not be run against a hosted project.
+
+`profile_directory_access.test.sql` verifies the fixed four-column projection
+and read-only authenticated grant, officer appointment/queue date boundaries,
+desk same-day access including completed queue entries, responder assignment
+and active-status boundaries, patient/admin profile behavior, and the separate
+responder history RPC. It runs in a transaction and rolls back all fixtures.
+
+`staff_history_access.test.sql` verifies direct appointment and queue table
+reads for officers, same-day desk queue reads including completed entries,
+the desk's existing same-day appointment query, and preserved admin and patient
+history access. It runs in a transaction and rolls back all fixtures.
+
+## Staff table policy migration rollback
+
+Migration `20261203190000_staff_table_history_scope.sql` only replaces the
+officer appointment, officer queue, and OPD desk queue policies. To restore
+their previous definitions locally, execute this SQL, then mark the migration
+reverted in local migration history:
+
+```sql
+begin;
+
+drop policy if exists appointments_officer_read_own on public.appointments;
+create policy appointments_officer_read_own
+  on public.appointments for select to authenticated
+  using (
+    exists (
+      select 1
+      from public.officer_profiles as officer
+      where officer.id = appointments.officer_id
+        and officer.profile_id = auth.uid()
+    )
+  );
+
+drop policy if exists opd_queue_entries_officer_read_own
+  on public.opd_queue_entries;
+create policy opd_queue_entries_officer_read_own
+  on public.opd_queue_entries for select to authenticated
+  using (
+    exists (
+      select 1
+      from public.officer_profiles as officer
+      where officer.id = opd_queue_entries.officer_id
+        and officer.profile_id = auth.uid()
+    )
+  );
+
+drop policy if exists opd_queue_entries_desk_all
+  on public.opd_queue_entries;
+create policy opd_queue_entries_desk_all
+  on public.opd_queue_entries for all to authenticated
+  using (public.current_role() = 'opd_desk')
+  with check (public.current_role() = 'opd_desk');
+
+commit;
+```
+
+For the local database only:
+
+```powershell
+npm exec -- supabase migration repair --status reverted 20261203190000
+```
+
+## Profile-directory migration rollback
+
+Migration `20261203183724_profile_directory_access_scope.sql` only replaces the
+view query; it does not change ownership, grants, policies, functions, or
+triggers. To restore the previous view definition locally, execute the
+following restoration SQL, then mark the migration reverted in the local
+migration history before applying it again:
+
+```sql
+begin;
+
+create or replace view public.profile_directory as
+select
+  patient.id,
+  patient.full_name,
+  patient.college_id,
+  patient.department_or_hostel
+from public.profiles as patient
+where patient.role = 'patient'
+  and auth.uid() is not null
+  and public.current_role() in ('medical_officer', 'opd_desk', 'responder')
+  and (
+    exists (
+      select 1
+      from public.appointments as appointment
+      join public.officer_profiles as officer
+        on officer.id = appointment.officer_id
+      where appointment.patient_id = patient.id
+        and officer.profile_id = auth.uid()
+    )
+    or (
+      public.current_role() = 'opd_desk'
+      and (
+        exists (
+          select 1
+          from public.appointments as appointment
+          join public.availability_slots as slot
+            on slot.id = appointment.slot_id
+          where appointment.patient_id = patient.id
+            and (timezone('Asia/Kolkata', slot.slot_start))::date =
+                (timezone('Asia/Kolkata', now()))::date
+        )
+        or exists (
+          select 1
+          from public.opd_queue_entries as queue_entry
+          where queue_entry.patient_id = patient.id
+            and queue_entry.queue_date =
+                (timezone('Asia/Kolkata', now()))::date
+        )
+      )
+    )
+    or exists (
+      select 1
+      from public.opd_queue_entries as queue_entry
+      join public.officer_profiles as officer
+        on officer.id = queue_entry.officer_id
+      where queue_entry.patient_id = patient.id
+        and officer.profile_id = auth.uid()
+    )
+    or exists (
+      select 1
+      from public.incidents as incident
+      where incident.reporter_id = patient.id
+        and incident.assigned_to = auth.uid()
+    )
+  );
+
+commit;
+```
+
+For the local database only, reconcile migration tracking with
+`supabase migration repair --status reverted 20261203183724`; do not run that
+command against a linked or hosted project.

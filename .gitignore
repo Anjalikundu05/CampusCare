@@ -15,4 +15,10 @@ build/
 
 # Playwright MCP generated snapshots
 .playwright-mcp/
+test-results/
+playwright-report/
+
+# Supabase CLI local state (may include local credentials)
+supabase/.branches/
+supabase/.temp/
 .vercel

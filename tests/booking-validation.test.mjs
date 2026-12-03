@@ -45,8 +45,37 @@ test("booking validation rejects malformed slot IDs and unsupported categories",
 test("booking validation rejects unstructured note text", () => {
   const result = bookingSchema.safeParse({
     ...validBooking,
-    note: "Please see the attached report",
+    note: "Please include my diagnosis in the appointment note",
   });
 
   assert.equal(result.success, false);
+});
+
+test("booking validation accepts Prompt 7 reason categories and bounded logistics notes", () => {
+  for (const reasonCategory of [
+    "Follow-up",
+    "Certificate or fitness",
+    "Counselling",
+    "Other",
+  ]) {
+    assert.equal(
+      bookingSchema.safeParse({ ...validBooking, reasonCategory }).success,
+      true,
+    );
+  }
+
+  assert.equal(
+    bookingSchema.safeParse({
+      ...validBooking,
+      note: "Please meet me at the north campus entrance",
+    }).success,
+    true,
+  );
+  assert.equal(
+    bookingSchema.safeParse({
+      ...validBooking,
+      note: "a".repeat(201),
+    }).success,
+    false,
+  );
 });

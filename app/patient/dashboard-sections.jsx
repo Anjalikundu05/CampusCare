@@ -7,6 +7,8 @@ import {
   MapPin,
 } from "lucide-react";
 import { EmptyState } from "@/components/ui-custom/empty-state";
+import { StatusChip } from "@/components/ui-custom/status-chip";
+import { canCheckInAppointment } from "@/lib/queue/rules";
 import { AppointmentActions } from "./appointment-actions";
 
 function formatCampusDate(value, options) {
@@ -60,11 +62,7 @@ export function UpcomingAppointments({ appointments, error, rescheduleError }) {
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div className="min-w-0">
                 <p className="text-xs font-semibold uppercase tracking-[0.12em] text-primary">
-                  {appointment.status === "checked_in"
-                    ? "Checked in"
-                    : index === 0
-                      ? "Next visit"
-                      : "Upcoming visit"}
+                  {index === 0 ? "Next appointment" : "Upcoming appointment"}
                 </p>
                 <h3 className="mt-2 text-base font-semibold text-text">
                   {appointment.reason_category}
@@ -74,9 +72,14 @@ export function UpcomingAppointments({ appointments, error, rescheduleError }) {
                   {department ? ` / ${department}` : ""}
                 </p>
               </div>
-              <span className="grid size-11 shrink-0 place-items-center rounded-xl bg-primary-soft text-primary">
-                <CalendarDays aria-hidden="true" size={19} />
-              </span>
+              <div className="flex shrink-0 items-center gap-2">
+                <StatusChip
+                  status={appointment.status === "checked_in" ? "waiting" : "scheduled"}
+                />
+                <span className="grid size-11 place-items-center rounded-xl bg-primary-soft text-primary">
+                  <CalendarDays aria-hidden="true" size={19} />
+                </span>
+              </div>
             </div>
 
             <div className="mt-5 grid gap-3 border-t border-border pt-4 sm:grid-cols-2">
@@ -115,8 +118,12 @@ export function UpcomingAppointments({ appointments, error, rescheduleError }) {
             <AppointmentActions
               appointmentId={appointment.id}
               availableSlots={appointment.availableSlots}
+              canManage={appointment.canManage}
+              canCheckIn={canCheckInAppointment(slot.slot_start)}
+              cutoffHours={appointment.cutoffHours}
               rescheduleError={rescheduleError}
               room={room}
+              status={appointment.status}
             />
           </li>
         );
@@ -133,9 +140,9 @@ export function RecentVisits({ visits, error }) {
     return (
       <EmptyState
         className="min-h-36 py-5"
-        description="Completed campus health-service visits will appear here."
+        description="Completed, cancelled, and missed visits from this semester will appear here."
         icon={Building2}
-        title="No completed visits yet"
+        title="No appointment history yet"
       />
     );
   }
@@ -169,8 +176,26 @@ export function RecentVisits({ visits, error }) {
                   {visit.officer_profiles?.designation || "Medical officer"}
                 </td>
                 <td className="px-5 py-4">
-                  <span className="rounded-full bg-primary-soft px-2.5 py-1 text-[10px] font-semibold text-primary">
-                    Completed
+                  <span
+                    className={`rounded-full px-2.5 py-1 text-[10px] font-semibold ${
+                      visit.status === "completed"
+                        ? "bg-primary-soft text-primary"
+                        : visit.status === "no_show"
+                          ? "bg-[#fff4df] text-[#9a650f]"
+                          : visit.status === "checked_in"
+                            ? "bg-primary-soft text-primary"
+                            : "bg-[#f1eeee] text-[#786c6c]"
+                    }`}
+                  >
+                    {visit.status === "no_show"
+                      ? "No-show"
+                      : visit.status === "cancelled"
+                        ? "Cancelled"
+                          : visit.status === "checked_in"
+                            ? "Checked in"
+                            : visit.status === "booked"
+                              ? "Booked"
+                              : "Completed"}
                   </span>
                 </td>
               </tr>

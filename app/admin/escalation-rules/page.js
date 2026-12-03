@@ -1,7 +1,10 @@
+import { Suspense } from "react";
+import { connection } from "next/server";
 import { AlertCircle, Clock3 } from "lucide-react";
 import { RulesEditor } from "./rules-editor";
 import { createClient } from "@/lib/supabase/server";
 import { escalationIncidentTypes } from "@/lib/admin/escalation-validation";
+import Loading from "../loading";
 
 const incidentTypeLabels = {
   medical: "Medical support",
@@ -23,7 +26,8 @@ const ruleGroups = [
   })),
 ];
 
-export default async function EscalationRulesPage() {
+async function EscalationRulesContent() {
+  await connection();
   const supabase = await createClient();
   const { data: rules, error } = await supabase
     .from("escalation_rules")
@@ -94,5 +98,13 @@ export default async function EscalationRulesPage() {
         })}
       </div>
     </div>
+  );
+}
+
+export default function EscalationRulesPage() {
+  return (
+    <Suspense fallback={<Loading />}>
+      <EscalationRulesContent />
+    </Suspense>
   );
 }

@@ -1,6 +1,23 @@
-begin;
+create extension if not exists pgtap with schema extensions;
 
-do $setup$
+begin;
+select extensions.plan(9);
+-- The rate-limit behavior is covered in its own focused test file.
+do $rate_limit_isolation$
+begin
+  if exists (
+    select 1
+    from pg_trigger
+    where tgrelid = 'public.incidents'::regclass
+      and tgname = 'incidents_patient_submission_rate_limit'
+      and not tgisinternal
+  ) then
+    execute 'alter table public.incidents disable trigger incidents_patient_submission_rate_limit';
+  end if;
+end;
+$rate_limit_isolation$;
+
+select extensions.lives_ok($$do $setup$
 declare
   patient_a uuid := gen_random_uuid();
   patient_b uuid := gen_random_uuid();
@@ -44,6 +61,17 @@ begin
   update public.profiles set role = 'responder' where id in (responder_first, responder_second);
   update public.profiles set role = 'admin' where id = admin_user;
   update public.profiles set role = 'medical_officer' where id = officer_user;
+  update public.profiles
+  set active = false
+  where role = 'admin'
+    and id <> admin_user;
+
+  update public.responder_duty
+  set
+    shift_start = clock_timestamp() - interval '2 hours',
+    shift_end = clock_timestamp() - interval '1 minute'
+  where shift_start <= clock_timestamp()
+    and shift_end > clock_timestamp();
 
   insert into public.campus_locations (id, name, zone)
   values (location_id, 'Incident Reporting Test Location', 'Test Campus Zone');
@@ -55,7 +83,7 @@ begin
     (responder_first, clock_timestamp() - interval '1 hour', clock_timestamp() + interval '1 hour', 2),
     (responder_second, clock_timestamp() - interval '1 hour', clock_timestamp() + interval '1 hour', 1);
 end;
-$setup$;
+$setup$;$$, 'Assertion group: setup');
 
 set local role authenticated;
 select set_config(
@@ -70,7 +98,7 @@ select set_config(
 );
 select set_config('request.jwt.claim.role', 'authenticated', true);
 
-do $patient_reporting_tests$
+select extensions.lives_ok($$do $patient_reporting_tests$
 declare
   location_id uuid := current_setting('campuscare.incident.location')::uuid;
   first_key uuid := current_setting('campuscare.incident.key_one')::uuid;
@@ -78,6 +106,7 @@ declare
   repeated_report record;
   summary_row record;
   rejected boolean;
+  notification_count integer;
 begin
   if public.current_role() <> 'patient' then
     raise exception 'Test setup did not establish a patient role';
@@ -205,22 +234,136 @@ begin
     raise exception 'Open incident limit test did not preserve exactly three incidents';
   end if;
 
+  select count(*)
+  into notification_count
+  from public.notifications
+  where user_id = current_setting('campuscare.incident.responder_second')::uuid
+    and type = 'incident_reported';
+  if notification_count <> 0 then
+    raise exception 'Patient read notifications owned by the responder';
+  end if;
+
+  perform public.cancel_patient_incident(first_report.incident_id);
+
+  if not exists (
+    select 1
+    from public.incidents
+    where id = first_report.incident_id
+      and reporter_id = auth.uid()
+      and status = 'cancelled'
+      and resolution_category = 'false_alarm'
+  ) then
+    raise exception 'Patient false-alarm cancellation did not mark the own report as cancelled';
+  end if;
+
+  if not exists (
+    select 1
+    from public.incident_events
+    where incident_id = first_report.incident_id
+      and event_type = 'status_changed'
+      and from_status = 'reported'
+      and to_status = 'cancelled'
+  ) then
+    raise exception 'Patient false-alarm cancellation did not append its status event';
+  end if;
+
+  rejected := false;
+  begin
+    perform public.cancel_patient_incident(first_report.incident_id);
+  exception when others then
+    rejected := sqlerrm = 'Incident is no longer eligible for cancellation';
+  end;
+  if not rejected then
+    raise exception 'A cancelled incident was allowed to be cancelled a second time';
+  end if;
+end;
+$patient_reporting_tests$;$$, 'Assertion group: patient_reporting_tests');
+
+reset role;
+set local role authenticated;
+select set_config(
+  'request.jwt.claim.sub',
+  current_setting('campuscare.incident.responder_second'),
+  true
+);
+select set_config(
+  'request.jwt.claims',
+  jsonb_build_object('sub', current_setting('campuscare.incident.responder_second'), 'role', 'authenticated')::text,
+  true
+);
+select set_config('request.jwt.claim.role', 'authenticated', true);
+
+select extensions.lives_ok($$do $acknowledge_before_cancel_test$
+declare
+  incident_id uuid;
+begin
   if (
     select count(*)
     from public.notifications
-    where user_id = current_setting('campuscare.incident.responder_second')::uuid
+    where user_id = auth.uid()
       and type = 'incident_reported'
   ) <> 3 then
-   raise exception 'Expected 3 assignee notifications, found %',
-  (
-    select count(*)
-    from public.notifications
-    where user_id = current_setting('campuscare.incident.responder_second')::uuid
-      and type = 'incident_reported'
+    raise exception 'Responder cannot read all three notifications assigned to them';
+  end if;
+
+  select incident.id
+  into incident_id
+  from public.incidents as incident
+  where incident.reporter_id = current_setting('campuscare.incident.patient_a')::uuid
+    and incident.type = 'injury'
+    and incident.status = 'reported'
+    and incident.assigned_to = auth.uid();
+
+  if incident_id is null then
+    raise exception 'Expected an assigned unacknowledged incident for cancellation-boundary test';
+  end if;
+
+  perform public.update_responder_incident_status(
+    incident_id,
+    'acknowledged',
+    null,
+    null
   );
+end;
+$acknowledge_before_cancel_test$;$$, 'Assertion group: acknowledge_before_cancel_test');
+
+reset role;
+set local role authenticated;
+select set_config(
+  'request.jwt.claim.sub',
+  current_setting('campuscare.incident.patient_a'),
+  true
+);
+select set_config(
+  'request.jwt.claims',
+  jsonb_build_object('sub', current_setting('campuscare.incident.patient_a'), 'role', 'authenticated')::text,
+  true
+);
+select set_config('request.jwt.claim.role', 'authenticated', true);
+
+select extensions.lives_ok($$do $cancel_after_acknowledgement_test$
+declare
+  incident_id uuid;
+  rejected boolean := false;
+begin
+  select id
+  into incident_id
+  from public.incidents
+  where reporter_id = auth.uid()
+    and type = 'injury'
+    and status = 'acknowledged';
+
+  begin
+    perform public.cancel_patient_incident(incident_id);
+  exception when others then
+    rejected := sqlerrm = 'Incident is no longer eligible for cancellation';
+  end;
+
+  if not rejected then
+    raise exception 'A responder-acknowledged report was allowed to be cancelled';
   end if;
 end;
-$patient_reporting_tests$;
+$cancel_after_acknowledgement_test$;$$, 'Assertion group: cancel_after_acknowledgement_test');
 
 reset role;
 set local role authenticated;
@@ -236,7 +379,7 @@ select set_config(
 );
 select set_config('request.jwt.claim.role', 'authenticated', true);
 
-do $unauthorized_role_test$
+select extensions.lives_ok($$do $unauthorized_role_test$
 declare
   rejected boolean := false;
 begin
@@ -258,7 +401,7 @@ begin
     raise exception 'Medical officer was allowed to report through the patient RPC';
   end if;
 end;
-$unauthorized_role_test$;
+$unauthorized_role_test$;$$, 'Assertion group: unauthorized_role_test');
 
 reset role;
 update public.responder_duty
@@ -278,7 +421,7 @@ select set_config(
 );
 select set_config('request.jwt.claim.role', 'authenticated', true);
 
-do $admin_fallback_test$
+select extensions.lives_ok($$do $admin_fallback_test$
 declare
   fallback_report record;
 begin
@@ -311,12 +454,48 @@ begin
     where user_id = current_setting('campuscare.incident.admin')::uuid
       and type = 'incident_reported'
       and link = '/admin'
-  ) <> 1 then
-    raise exception 'Admin fallback did not receive an in-app notification';
+  ) <> 0 then
+    raise exception 'Patient read the admin-owned fallback notification';
   end if;
 end;
-$admin_fallback_test$;
+$admin_fallback_test$;$$, 'Assertion group: admin_fallback_test');
 
+reset role;
+set local role authenticated;
+select set_config(
+  'request.jwt.claim.sub',
+  current_setting('campuscare.incident.admin'),
+  true
+);
+select set_config(
+  'request.jwt.claims',
+  jsonb_build_object(
+    'sub',
+    current_setting('campuscare.incident.admin'),
+    'role',
+    'authenticated'
+  )::text,
+  true
+);
+select set_config('request.jwt.claim.role', 'authenticated', true);
+
+select extensions.lives_ok($$do $admin_notification_test$
+begin
+  if (
+    select count(*)
+    from public.notifications
+    where user_id = auth.uid()
+      and type = 'incident_reported'
+      and link = '/emergency/' ||
+        current_setting('campuscare.incident.patient_b_incident')
+  ) <> 1 then
+    raise exception 'Admin cannot read their own fallback notification';
+  end if;
+end;
+$admin_notification_test$;$$, 'Assertion group: admin_notification_test');
+
+reset role;
+set local role authenticated;
 select set_config(
   'request.jwt.claim.sub',
   current_setting('campuscare.incident.patient_a'),
@@ -328,10 +507,12 @@ select set_config(
   true
 );
 
-do $patient_isolation_test$
+select extensions.lives_ok($$do $patient_isolation_test$
 declare
   patient_b_incident uuid :=
     current_setting('campuscare.incident.patient_b_incident')::uuid;
+  rejected boolean := false;
+  notification_count integer;
 begin
   if exists (
     select 1
@@ -341,25 +522,30 @@ begin
     raise exception 'Patient A read Patient B incident through table RLS';
   end if;
 
-declare
-  notification_count integer;
-begin
+  rejected := false;
+  begin
+    perform public.cancel_patient_incident(patient_b_incident);
+  exception when others then
+    rejected := sqlerrm = 'Incident is unavailable to this patient';
+  end;
+  if not rejected then
+    raise exception 'Patient A was able to cancel Patient B incident';
+  end if;
+
   select count(*)
   into notification_count
   from public.notifications
   where user_id = current_setting('campuscare.incident.responder_second')::uuid
     and type = 'incident_reported';
 
-  if notification_count <> 3 then
-    raise exception 'Expected 3 assignee notifications, found %',
-      notification_count;
+  if notification_count <> 0 then
+    raise exception 'Patient A read notifications owned by the responder';
   end if;
 end;
-end;
-$patient_isolation_test$;
+$patient_isolation_test$;$$, 'Assertion group: patient_isolation_test');
 
 reset role;
-do $privilege_test$
+select extensions.lives_ok($$do $privilege_test$
 begin
   if has_table_privilege('authenticated', 'public.incidents', 'INSERT') then
     raise exception 'Authenticated clients can bypass report validation with direct incident inserts';
@@ -379,6 +565,7 @@ begin
     raise exception 'Authenticated users cannot execute the patient incident reporting RPC';
   end if;
 end;
-$privilege_test$;
+$privilege_test$;$$, 'Assertion group: privilege_test');
 
+select * from extensions.finish();
 rollback;

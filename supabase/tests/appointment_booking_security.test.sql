@@ -1,6 +1,8 @@
-begin;
+create extension if not exists pgtap with schema extensions;
 
-do $setup$
+begin;
+select extensions.plan(5);
+select extensions.lives_ok($$do $setup$
 declare
   patient_id uuid := gen_random_uuid();
   officer_user_id uuid := gen_random_uuid();
@@ -185,14 +187,14 @@ begin
       false
     );
 end;
-$setup$;
+$setup$;$$, 'Assertion group: setup');
 
 set local role anon;
 select set_config('request.jwt.claim.sub', '', true);
 select set_config('request.jwt.claims', '{"role":"anon"}', true);
 select set_config('request.jwt.claim.role', 'anon', true);
 
-do $anonymous_test$
+select extensions.lives_ok($$do $anonymous_test$
 declare
   rejected boolean := false;
 begin
@@ -218,7 +220,7 @@ begin
     raise exception 'Anonymous booking call was not denied';
   end if;
 end;
-$anonymous_test$;
+$anonymous_test$;$$, 'Assertion group: anonymous_test');
 
 reset role;
 set local role authenticated;
@@ -237,7 +239,7 @@ select set_config(
 );
 select set_config('request.jwt.claim.role', 'authenticated', true);
 
-do $non_patient_test$
+select extensions.lives_ok($$do $non_patient_test$
 declare
   future_slot_id uuid := current_setting('campuscare.booking.future_slot')::uuid;
   role_name text;
@@ -289,7 +291,7 @@ begin
     raise exception 'Non-patient call changed slot availability';
   end if;
 end;
-$non_patient_test$;
+$non_patient_test$;$$, 'Assertion group: non_patient_test');
 
 reset role;
 set local role authenticated;
@@ -308,7 +310,7 @@ select set_config(
 );
 select set_config('request.jwt.claim.role', 'authenticated', true);
 
-do $missing_profile_test$
+select extensions.lives_ok($$do $missing_profile_test$
 declare
   rejected boolean := false;
 begin
@@ -334,7 +336,7 @@ begin
     raise exception 'Missing-profile call changed slot availability';
   end if;
 end;
-$missing_profile_test$;
+$missing_profile_test$;$$, 'Assertion group: missing_profile_test');
 
 reset role;
 set local role authenticated;
@@ -353,7 +355,7 @@ select set_config(
 );
 select set_config('request.jwt.claim.role', 'authenticated', true);
 
-do $patient_tests$
+select extensions.lives_ok($$do $patient_tests$
 declare
   patient_id uuid := current_setting('campuscare.booking.patient')::uuid;
   future_slot_id uuid := current_setting('campuscare.booking.future_slot')::uuid;
@@ -365,6 +367,81 @@ declare
 begin
   if public.current_role() <> 'patient' then
     raise exception 'Test setup did not establish a patient role';
+  end if;
+
+  rejected := false;
+  begin
+    insert into public.appointments (
+      patient_id,
+      officer_id,
+      slot_id,
+      reason_category,
+      note,
+      status
+    )
+    values (
+      patient_id,
+      current_setting('campuscare.booking.officer_profile')::uuid,
+      booked_slot_id,
+      'General consultation',
+      'Treatment plan',
+      'booked'
+    );
+  exception when others then
+    rejected := sqlerrm = 'Appointment notes must be non-clinical coordination only';
+  end;
+  if not rejected then
+    raise exception 'Patient inserted a clinical appointment note directly';
+  end if;
+
+  rejected := false;
+  begin
+    insert into public.appointments (
+      patient_id,
+      officer_id,
+      slot_id,
+      reason_category,
+      note,
+      status
+    )
+    values (
+      patient_id,
+      current_setting('campuscare.booking.officer_profile')::uuid,
+      booked_slot_id,
+      'General consultation',
+      repeat('x', 201),
+      'booked'
+    );
+  exception when others then
+    rejected := sqlerrm = 'Note must be 200 characters or fewer';
+  end;
+  if not rejected then
+    raise exception 'Patient inserted an overlong appointment note directly';
+  end if;
+
+  rejected := false;
+  begin
+    insert into public.appointments (
+      patient_id,
+      officer_id,
+      slot_id,
+      reason_category,
+      note,
+      status
+    )
+    values (
+      current_setting('campuscare.booking.officer')::uuid,
+      current_setting('campuscare.booking.officer_profile')::uuid,
+      booked_slot_id,
+      'General consultation',
+      null,
+      'booked'
+    );
+  exception when others then
+    rejected := sqlerrm = 'Patients may only create their own booked appointments';
+  end;
+  if not rejected then
+    raise exception 'Patient directly inserted an appointment for another account';
   end if;
 
   select * into booked_appointment
@@ -428,13 +505,13 @@ begin
     perform public.book_appointment(
       rejected_slot_id,
       'General consultation',
-      'A free-form note is not supported'
+      'Treatment plan'
     );
   exception when others then
-    rejected := sqlerrm = 'Unsupported coordination note';
+    rejected := sqlerrm = 'Appointment notes must be non-clinical coordination only';
   end;
   if not rejected then
-    raise exception 'Unsupported free-text note was not rejected';
+    raise exception 'Clinical appointment note was not rejected';
   end if;
   if (
     select is_booked
@@ -442,6 +519,27 @@ begin
     where id = rejected_slot_id
   ) then
     raise exception 'Unsupported-note rejection changed slot availability';
+  end if;
+
+  rejected := false;
+  begin
+    perform public.book_appointment(
+      rejected_slot_id,
+      'General consultation',
+      repeat('x', 201)
+    );
+  exception when others then
+    rejected := sqlerrm = 'Note must be 200 characters or fewer';
+  end;
+  if not rejected then
+    raise exception 'Overlong appointment note was not rejected';
+  end if;
+  if (
+    select is_booked
+    from public.availability_slots
+    where id = rejected_slot_id
+  ) then
+    raise exception 'Overlong-note rejection changed slot availability';
   end if;
 
   rejected := false;
@@ -494,6 +592,7 @@ begin
     raise exception 'Successful booking did not mark the slot unavailable';
   end if;
 end;
-$patient_tests$;
+$patient_tests$;$$, 'Assertion group: patient_tests');
 
+select * from extensions.finish();
 rollback;

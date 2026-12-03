@@ -1,6 +1,8 @@
-begin;
+create extension if not exists pgtap with schema extensions;
 
-do $setup$
+begin;
+select extensions.plan(6);
+select extensions.lives_ok($$do $setup$
 declare
   patient_a uuid := gen_random_uuid();
   patient_b uuid := gen_random_uuid();
@@ -62,7 +64,7 @@ begin
   );
 
   insert into public.opd_queue_entries (
-    patient_id, officer_id, queue_date, token_number, status,
+    patient_id, officer_id, queue_date, token_number, queue_order, status,
     checked_in_at, called_at
   )
   values
@@ -71,6 +73,7 @@ begin
       officer_id,
       (timezone('Asia/Kolkata', now()))::date,
       41,
+      1,
       'called',
       now() - interval '10 minutes',
       now() - interval '2 minutes'
@@ -80,19 +83,20 @@ begin
       officer_id,
       (timezone('Asia/Kolkata', now()))::date,
       42,
+      2,
       'waiting',
       null,
       null
     );
 end;
-$setup$;
+$setup$;$$, 'Assertion group: setup');
 
 set local role anon;
 select set_config('request.jwt.claim.sub', '', true);
 select set_config('request.jwt.claims', '{"role":"anon"}', true);
 select set_config('request.jwt.claim.role', 'anon', true);
 
-do $anon_test$
+select extensions.lives_ok($$do $anon_test$
 declare
   rejected boolean := false;
 begin
@@ -114,7 +118,7 @@ begin
     raise exception 'Anonymous queue RPC call was not denied';
   end if;
 end;
-$anon_test$;
+$anon_test$;$$, 'Assertion group: anon_test');
 
 reset role;
 set local role authenticated;
@@ -133,7 +137,7 @@ select set_config(
 );
 select set_config('request.jwt.claim.role', 'authenticated', true);
 
-do $patient_a_test$
+select extensions.lives_ok($$do $patient_a_test$
 declare
   queue_row record;
   queue_json jsonb;
@@ -198,7 +202,7 @@ begin
     raise exception 'Existing patient profile RLS restriction changed';
   end if;
 end;
-$patient_a_test$;
+$patient_a_test$;$$, 'Assertion group: patient_a_test');
 
 reset role;
 set local role authenticated;
@@ -217,7 +221,7 @@ select set_config(
 );
 select set_config('request.jwt.claim.role', 'authenticated', true);
 
-do $patient_empty_test$
+select extensions.lives_ok($$do $patient_empty_test$
 begin
   if (select count(*) from public.get_patient_queue_entries()) <> 0 then
     raise exception 'Patient with no queue entries received another patient data';
@@ -227,11 +231,11 @@ begin
     raise exception 'Dashboard queue RPC returned data for a patient with no active entry';
   end if;
 end;
-$patient_empty_test$;
+$patient_empty_test$;$$, 'Assertion group: patient_empty_test');
 
 reset role;
 set local role authenticated;
-do $non_patient_test$
+select extensions.lives_ok($$do $non_patient_test$
 declare
   role_name text;
   identity_id uuid;
@@ -276,10 +280,10 @@ begin
     end if;
   end loop;
 end;
-$non_patient_test$;
+$non_patient_test$;$$, 'Assertion group: non_patient_test');
 
 reset role;
-do $catalog_test$
+select extensions.lives_ok($$do $catalog_test$
 begin
   if not has_function_privilege(
     'authenticated',
@@ -374,6 +378,7 @@ begin
     raise exception 'Queue RPC accepts caller-supplied arguments';
   end if;
 end;
-$catalog_test$;
+$catalog_test$;$$, 'Assertion group: catalog_test');
 
+select * from extensions.finish();
 rollback;

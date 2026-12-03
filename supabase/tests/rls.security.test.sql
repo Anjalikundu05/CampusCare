@@ -1,6 +1,8 @@
-begin;
+create extension if not exists pgtap with schema extensions;
 
-do $setup$
+begin;
+select extensions.plan(8);
+select extensions.lives_ok($$do $setup$
 declare
   patient_a uuid := gen_random_uuid();
   patient_b uuid := gen_random_uuid();
@@ -87,7 +89,7 @@ begin
     (appointment_yesterday, patient_b, officer_id, slot_yesterday, 'Security test');
 
   insert into public.opd_queue_entries (
-    id, appointment_id, patient_id, officer_id, queue_date, token_number, status
+    id, appointment_id, patient_id, officer_id, queue_date, token_number, queue_order, status
   )
   values (
     queue_id,
@@ -96,6 +98,7 @@ begin
     officer_id,
     (timezone('Asia/Kolkata', now()))::date,
     731,
+    1,
     'waiting'
   );
 
@@ -114,7 +117,7 @@ begin
   create table rls_security_evil.profiles (id uuid, role public.user_role);
   insert into rls_security_evil.profiles values (patient_a, 'admin');
 end;
-$setup$;
+$setup$;$$, 'Assertion group: setup');
 
 set local role authenticated;
 select set_config('request.jwt.claim.sub', current_setting('campuscare.sec.patient_a'), true);
@@ -125,7 +128,7 @@ select set_config(
 );
 select set_config('request.jwt.claim.role', 'authenticated', true);
 
-do $patient_tests$
+select extensions.lives_ok($$do $patient_tests$
 declare
   patient_a uuid := current_setting('campuscare.sec.patient_a')::uuid;
   appointment_a uuid := current_setting('campuscare.sec.appt_today')::uuid;
@@ -237,10 +240,10 @@ begin
     raise exception 'authenticated client inserted an incident outside the reporting RPC';
   end if;
 end;
-$patient_tests$;
+$patient_tests$;$$, 'Assertion group: patient_tests');
 
-set local search_path = rls_security_evil, public;
-do $search_path_test$
+set local search_path = rls_security_evil, public, extensions;
+select extensions.lives_ok($$do $search_path_test$
 begin
   if public.current_role() <> 'patient' then
     raise exception 'current_role resolved hostile profiles table';
@@ -275,7 +278,7 @@ begin
     raise exception 'current_role accepts caller-supplied identity';
   end if;
 end;
-$search_path_test$;
+$search_path_test$;$$, 'Assertion group: search_path_test');
 
 reset role;
 set local role authenticated;
@@ -287,7 +290,7 @@ select set_config(
 );
 select set_config('request.jwt.claim.role', 'authenticated', true);
 
-do $responder_a_tests$
+select extensions.lives_ok($$do $responder_a_tests$
 declare
   incident_a uuid := current_setting('campuscare.sec.incident_a')::uuid;
   incident_b uuid := current_setting('campuscare.sec.incident_b')::uuid;
@@ -336,7 +339,7 @@ begin
     raise exception 'parent incident event access failed';
   end if;
 end;
-$responder_a_tests$;
+$responder_a_tests$;$$, 'Assertion group: responder_a_tests');
 
 reset role;
 set local role authenticated;
@@ -348,7 +351,7 @@ select set_config(
 );
 select set_config('request.jwt.claim.role', 'authenticated', true);
 
-do $responder_b_tests$
+select extensions.lives_ok($$do $responder_b_tests$
 begin
   if (select count(*) from public.incidents where id = current_setting('campuscare.sec.incident_a')::uuid) <> 0 then
     raise exception 'unrelated responder read another incident';
@@ -357,7 +360,7 @@ begin
     raise exception 'responder cannot read own incident';
   end if;
 end;
-$responder_b_tests$;
+$responder_b_tests$;$$, 'Assertion group: responder_b_tests');
 
 reset role;
 set local role authenticated;
@@ -369,7 +372,7 @@ select set_config(
 );
 select set_config('request.jwt.claim.role', 'authenticated', true);
 
-do $desk_tests$
+select extensions.lives_ok($$do $desk_tests$
 begin
   if public.current_role() <> 'opd_desk' then
     raise exception 'OPD desk role helper mismatch';
@@ -387,7 +390,7 @@ begin
     raise exception 'OPD desk profile directory exposed out-of-scope patient';
   end if;
 end;
-$desk_tests$;
+$desk_tests$;$$, 'Assertion group: desk_tests');
 
 reset role;
 set local role anon;
@@ -395,7 +398,7 @@ select set_config('request.jwt.claim.sub', '', true);
 select set_config('request.jwt.claims', '{"role":"anon"}', true);
 select set_config('request.jwt.claim.role', 'anon', true);
 
-do $anon_tests$
+select extensions.lives_ok($$do $anon_tests$
 declare
   exposed_columns text[];
 begin
@@ -411,10 +414,10 @@ begin
     raise exception 'anon cannot read current-day queue board row';
   end if;
 end;
-$anon_tests$;
+$anon_tests$;$$, 'Assertion group: anon_tests');
 
 reset role;
-do $catalog_tests$
+select extensions.lives_ok($$do $catalog_tests$
 begin
   if (
     select count(*)
@@ -454,6 +457,7 @@ begin
     raise exception 'authenticated table/column grants exceed intended policy';
   end if;
 end;
-$catalog_tests$;
+$catalog_tests$;$$, 'Assertion group: catalog_tests');
 
+select * from extensions.finish();
 rollback;

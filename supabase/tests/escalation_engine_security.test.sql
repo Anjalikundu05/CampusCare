@@ -1,6 +1,8 @@
-begin;
+create extension if not exists pgtap with schema extensions;
 
-do $setup$
+begin;
+select extensions.plan(6);
+select extensions.lives_ok($$do $setup$
 declare
   reporter_id uuid := gen_random_uuid();
   responder_first uuid := gen_random_uuid();
@@ -21,6 +23,12 @@ begin
   perform set_config('campuscare.escalation.incident_before', incident_before::text, true);
   perform set_config('campuscare.escalation.incident_after', incident_after::text, true);
   perform set_config('campuscare.escalation.incident_acknowledged', incident_acknowledged::text, true);
+
+  -- Keep the global processor scoped to incidents created by this transaction.
+  update public.incidents
+  set acknowledged_at = clock_timestamp()
+  where status in ('reported', 'escalated')
+    and acknowledged_at is null;
 
   insert into auth.users (
     id, aud, role, email, encrypted_password, email_confirmed_at,
@@ -45,6 +53,19 @@ begin
   update public.profiles
   set role = 'admin'
   where id in (admin_first, admin_second);
+
+  update public.profiles
+  set created_at = clock_timestamp() + interval '1 day'
+  where role = 'admin'
+    and id not in (admin_first, admin_second);
+
+  update public.responder_duty as duty
+  set
+    shift_start = clock_timestamp() + interval '1 day',
+    shift_end = clock_timestamp() + interval '1 day 1 hour'
+  where duty.shift_start <= clock_timestamp()
+    and duty.shift_end > clock_timestamp()
+    and duty.responder_id not in (responder_first, responder_second);
 
   update public.profiles
   set created_at = clock_timestamp() - interval '2 minutes'
@@ -103,7 +124,7 @@ begin
       clock_timestamp() - interval '2 minutes'
     );
 end;
-$setup$;
+$setup$;$$, 'Assertion group: setup');
 
 set local role service_role;
 select set_config('request.jwt.claim.role', 'service_role', true);
@@ -113,7 +134,7 @@ select set_config(
   true
 );
 
-do $timeout_tests$
+select extensions.lives_ok($$do $timeout_tests$
 declare
   escalated_count integer;
 begin
@@ -164,10 +185,14 @@ begin
           current_setting('campuscare.escalation.responder_first')
       and meta ->> 'new_assignee_id' =
           current_setting('campuscare.escalation.responder_second')
+      and meta ->> 'from' =
+          current_setting('campuscare.escalation.responder_first')
+      and meta ->> 'to' =
+          current_setting('campuscare.escalation.responder_second')
       and meta ->> 'reason' = 'acknowledgement_timeout'
   ) <> 1
   then
-    raise exception 'Escalation event metadata did not record the assignees and timeout reason';
+    raise exception 'Escalation event metadata did not record from, to, and the timeout reason';
   end if;
 
   if (
@@ -214,7 +239,7 @@ begin
     raise exception 'Processor did not hold its transaction-scoped assignment lock';
   end if;
 end;
-$timeout_tests$;
+$timeout_tests$;$$, 'Assertion group: timeout_tests');
 
 reset role;
 update public.incidents
@@ -237,7 +262,7 @@ select set_config(
 );
 select set_config('request.jwt.claim.role', 'authenticated', true);
 
-do $acknowledgement_test$
+select extensions.lives_ok($$do $acknowledgement_test$
 begin
   perform public.update_responder_incident_status(
     current_setting('campuscare.escalation.incident_acknowledged')::uuid,
@@ -246,7 +271,7 @@ begin
     null
   );
 end;
-$acknowledgement_test$;
+$acknowledgement_test$;$$, 'Assertion group: acknowledgement_test');
 
 reset role;
 select set_config('request.jwt.claim.role', 'service_role', true);
@@ -256,7 +281,7 @@ select set_config(
   true
 );
 
-do $next_level_tests$
+select extensions.lives_ok($$do $next_level_tests$
 declare
   incident_after uuid := current_setting('campuscare.escalation.incident_after')::uuid;
   incident_acknowledged uuid := current_setting('campuscare.escalation.incident_acknowledged')::uuid;
@@ -328,10 +353,10 @@ begin
     raise exception 'Acknowledgement did not stop subsequent escalation';
   end if;
 end;
-$next_level_tests$;
+$next_level_tests$;$$, 'Assertion group: next_level_tests');
 
 reset role;
-do $authorization_tests$
+select extensions.lives_ok($$do $authorization_tests$
 begin
   if has_function_privilege(
     'anon',
@@ -357,7 +382,7 @@ begin
     raise exception 'The service role cannot execute the escalation processor';
   end if;
 end;
-$authorization_tests$;
+$authorization_tests$;$$, 'Assertion group: authorization_tests');
 
 set local role authenticated;
 select set_config(
@@ -375,7 +400,7 @@ select set_config(
 );
 select set_config('request.jwt.claim.role', 'authenticated', true);
 
-do $unauthorized_execution_test$
+select extensions.lives_ok($$do $unauthorized_execution_test$
 declare
   rejected boolean := false;
 begin
@@ -389,6 +414,7 @@ begin
     raise exception 'An authenticated patient executed the escalation processor';
   end if;
 end;
-$unauthorized_execution_test$;
+$unauthorized_execution_test$;$$, 'Assertion group: unauthorized_execution_test');
 
+select * from extensions.finish();
 rollback;

@@ -1,4 +1,6 @@
+import { Suspense } from "react";
 import { LandingPage } from "@/components/landing/landing-page";
+import { LandingPageLoading } from "@/components/landing/landing-page";
 
 export const metadata = {
   title: "CampusCare | Campus healthcare, connected",
@@ -7,5 +9,9 @@ export const metadata = {
 };
 
 export default function HomePage() {
-  return <LandingPage />;
+  return (
+    <Suspense fallback={<LandingPageLoading />}>
+      <LandingPage />
+    </Suspense>
+  );
 }

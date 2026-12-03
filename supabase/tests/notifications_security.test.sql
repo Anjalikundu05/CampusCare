@@ -1,6 +1,8 @@
-begin;
+create extension if not exists pgtap with schema extensions;
 
-do $setup$
+begin;
+select extensions.plan(10);
+select extensions.lives_ok($$do $setup$
 declare
   patient_id uuid := gen_random_uuid();
   other_patient_id uuid := gen_random_uuid();
@@ -42,6 +44,12 @@ begin
   perform set_config('campuscare.notifications.queue_four_entry', queue_four_id::text, true);
   perform set_config('campuscare.notifications.escalated_incident', escalated_incident_id::text, true);
 
+  -- Keep the global processor scoped to incidents created by this transaction.
+  update public.incidents
+  set acknowledged_at = clock_timestamp()
+  where status in ('reported', 'escalated')
+    and acknowledged_at is null;
+
   insert into auth.users (
     id, aud, role, email, encrypted_password, email_confirmed_at,
     raw_app_meta_data, raw_user_meta_data, created_at, updated_at
@@ -66,6 +74,22 @@ begin
   update public.profiles set role = 'responder' where id = responder_id;
   update public.profiles set role = 'admin' where id = admin_id;
 
+  update public.profiles
+  set created_at = clock_timestamp() + interval '1 day'
+  where role = 'admin'
+    and id <> admin_id;
+  update public.profiles
+  set created_at = clock_timestamp() - interval '1 minute'
+  where id = admin_id;
+
+  update public.responder_duty as duty
+  set
+    shift_start = clock_timestamp() + interval '1 day',
+    shift_end = clock_timestamp() + interval '1 day 1 hour'
+  where duty.shift_start <= clock_timestamp()
+    and duty.shift_end > clock_timestamp()
+    and duty.responder_id <> current_setting('campuscare.notifications.responder')::uuid;
+
   insert into public.departments (id, name)
   values (department_id, 'Notification Test Services');
 
@@ -83,14 +107,14 @@ begin
   values
     (
       booking_slot_id, officer_id,
-      clock_timestamp() + interval '2 hours',
-      clock_timestamp() + interval '2 hours 30 minutes',
+      clock_timestamp() + interval '2 days',
+      clock_timestamp() + interval '2 days 30 minutes',
       false
     ),
     (
       reschedule_slot_id, officer_id,
-      clock_timestamp() + interval '3 hours',
-      clock_timestamp() + interval '3 hours 30 minutes',
+      clock_timestamp() + interval '3 days',
+      clock_timestamp() + interval '3 days 30 minutes',
       false
     ),
     (
@@ -152,7 +176,7 @@ begin
     'This notification belongs to a different account.'
   );
 end;
-$setup$;
+$setup$;$$, 'Assertion group: setup');
 
 set local role authenticated;
 select set_config(
@@ -170,7 +194,7 @@ select set_config(
 );
 select set_config('request.jwt.claim.role', 'authenticated', true);
 
-do $appointment_event_tests$
+select extensions.lives_ok($$do $appointment_event_tests$
 declare
   booked public.appointments%rowtype;
   reminder public.appointments%rowtype;
@@ -221,10 +245,7 @@ begin
     raise exception 'A repeated reschedule request was not rejected';
   end if;
 
-  update public.appointments
-  set status = 'cancelled'
-  where id = booked.id
-    and patient_id = auth.uid();
+  perform public.cancel_patient_appointment(booked.id);
 
   if (
     select count(*) from public.notifications
@@ -255,43 +276,43 @@ begin
   perform set_config('campuscare.notifications.reminder_appointment', reminder.id::text, true);
   perform set_config('campuscare.notifications.reminder_outside_appointment', reminder_outside.id::text, true);
 end;
-$appointment_event_tests$;
+$appointment_event_tests$;$$, 'Assertion group: appointment_event_tests');
 
 reset role;
 set local role postgres;
 
-do $queue_event_tests$
+select extensions.lives_ok($$do $queue_event_tests$
 declare
   queue_date_value date := (timezone('Asia/Kolkata', clock_timestamp()))::date;
   near_notification_count integer;
 begin
   insert into public.opd_queue_entries (
-    id, patient_id, officer_id, queue_date, token_number, status
+    id, patient_id, officer_id, queue_date, token_number, queue_order, status
   )
   values
     (
       current_setting('campuscare.notifications.queue_one')::uuid,
       current_setting('campuscare.notifications.patient')::uuid,
       current_setting('campuscare.notifications.officer')::uuid,
-      queue_date_value, 1, 'waiting'
+      queue_date_value, 1, 1, 'waiting'
     ),
     (
       current_setting('campuscare.notifications.queue_two')::uuid,
       current_setting('campuscare.notifications.other_patient')::uuid,
       current_setting('campuscare.notifications.officer')::uuid,
-      queue_date_value, 2, 'waiting'
+      queue_date_value, 2, 2, 'waiting'
     ),
     (
       current_setting('campuscare.notifications.queue_three_entry')::uuid,
       current_setting('campuscare.notifications.queue_three')::uuid,
       current_setting('campuscare.notifications.officer')::uuid,
-      queue_date_value, 3, 'waiting'
+      queue_date_value, 3, 3, 'waiting'
     ),
     (
       current_setting('campuscare.notifications.queue_four_entry')::uuid,
       current_setting('campuscare.notifications.queue_four')::uuid,
       current_setting('campuscare.notifications.officer')::uuid,
-      queue_date_value, 4, 'waiting'
+      queue_date_value, 4, 4, 'waiting'
     );
 
   select count(*) into near_notification_count
@@ -328,7 +349,7 @@ begin
     raise exception 'Queue call or changed-position notification was missing or duplicated';
   end if;
 end;
-$queue_event_tests$;
+$queue_event_tests$;$$, 'Assertion group: queue_event_tests');
 
 set local role authenticated;
 select set_config(
@@ -346,7 +367,7 @@ select set_config(
 );
 select set_config('request.jwt.claim.role', 'authenticated', true);
 
-do $incident_report_tests$
+select extensions.lives_ok($$do $incident_report_tests$
 declare
   incident_row record;
   retry_row record;
@@ -384,7 +405,7 @@ begin
   end if;
 
 end;
-$incident_report_tests$;
+$incident_report_tests$;$$, 'Assertion group: incident_report_tests');
 
 reset role;
 set local role authenticated;
@@ -403,7 +424,7 @@ select set_config(
 );
 select set_config('request.jwt.claim.role', 'authenticated', true);
 
-do $incident_status_tests$
+select extensions.lives_ok($$do $incident_status_tests$
 declare
   incident_id uuid := current_setting('campuscare.notifications.reported_incident')::uuid;
 begin
@@ -418,14 +439,12 @@ begin
   );
 
 end;
-$incident_status_tests$;
+$incident_status_tests$;$$, 'Assertion group: incident_status_tests');
 
 reset role;
-set local role service_role;
-select set_config('request.jwt.claim.role', 'service_role', true);
-select set_config('request.jwt.claims', '{"role":"service_role"}', true);
+set local role postgres;
 
-do $reminder_tests$
+select extensions.lives_ok($$do $reminder_tests$
 declare
   reminder_appointment_id uuid := current_setting('campuscare.notifications.reminder_appointment')::uuid;
   outside_appointment_id uuid := current_setting('campuscare.notifications.reminder_outside_appointment')::uuid;
@@ -512,9 +531,9 @@ begin
     raise exception 'Reminder processing did not hold its transaction-scoped lock';
   end if;
 end;
-$reminder_tests$;
+$reminder_tests$;$$, 'Assertion group: reminder_tests');
 
-do $escalation_notification_tests$
+select extensions.lives_ok($$do $escalation_notification_tests$
 declare
   escalated_id uuid := current_setting('campuscare.notifications.escalated_incident')::uuid;
   first_pass integer;
@@ -546,7 +565,7 @@ begin
     raise exception 'Escalation recipients did not receive exactly one deep-linked notification';
   end if;
 end;
-$escalation_notification_tests$;
+$escalation_notification_tests$;$$, 'Assertion group: escalation_notification_tests');
 
 reset role;
 set local role authenticated;
@@ -565,7 +584,7 @@ select set_config(
 );
 select set_config('request.jwt.claim.role', 'authenticated', true);
 
-do $notification_ownership_tests$
+select extensions.lives_ok($$do $notification_ownership_tests$
 declare
   own_notification_id uuid;
   affected_rows integer;
@@ -633,7 +652,7 @@ begin
     raise exception 'A user was allowed to edit notification content';
   end if;
 end;
-$notification_ownership_tests$;
+$notification_ownership_tests$;$$, 'Assertion group: notification_ownership_tests');
 
 reset role;
 set local role authenticated;
@@ -652,13 +671,13 @@ select set_config(
 );
 select set_config('request.jwt.claim.role', 'authenticated', true);
 
-do $responder_sms_access_test$
+select extensions.lives_ok($$do $responder_sms_access_test$
 begin
   if (select count(*) from public.sent_messages) <> 0 then
     raise exception 'A responder can read simulated SMS records';
   end if;
 end;
-$responder_sms_access_test$;
+$responder_sms_access_test$;$$, 'Assertion group: responder_sms_access_test');
 
 reset role;
 set local role authenticated;
@@ -677,7 +696,7 @@ select set_config(
 );
 select set_config('request.jwt.claim.role', 'authenticated', true);
 
-do $admin_sms_access_test$
+select extensions.lives_ok($$do $admin_sms_access_test$
 begin
   if (select count(*) from public.sent_messages) <> 1 then
     raise exception 'An administrator cannot read the simulated SMS log';
@@ -690,6 +709,7 @@ begin
     raise exception 'A simulated message record lacks the required label';
   end if;
 end;
-$admin_sms_access_test$;
+$admin_sms_access_test$;$$, 'Assertion group: admin_sms_access_test');
 
+select * from extensions.finish();
 rollback;

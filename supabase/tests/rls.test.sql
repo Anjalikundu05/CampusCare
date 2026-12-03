@@ -1,6 +1,8 @@
-begin;
+create extension if not exists pgtap with schema extensions;
 
-do $setup$
+begin;
+select extensions.plan(2);
+select extensions.lives_ok($$do $setup$
 declare
   patient_a_id uuid := gen_random_uuid();
   patient_b_id uuid := gen_random_uuid();
@@ -106,7 +108,7 @@ begin
     (incident_a_id, patient_a_id, 'other', location_id),
     (incident_b_id, patient_b_id, 'other', location_id);
 end;
-$setup$;
+$setup$;$$, 'Assertion group: setup');
 
 set local role authenticated;
 
@@ -125,7 +127,7 @@ select set_config(
 );
 select set_config('request.jwt.claim.role', 'authenticated', true);
 
-do $assert_isolation$
+select extensions.lives_ok($$do $assert_isolation$
 declare
   patient_a_id uuid := current_setting('campuscare.rls_test.patient_a')::uuid;
   appointment_a_id uuid := current_setting('campuscare.rls_test.appointment_a')::uuid;
@@ -153,6 +155,7 @@ begin
     raise exception 'RLS failure: Patient A can read Patient B incident';
   end if;
 end;
-$assert_isolation$;
+$assert_isolation$;$$, 'Assertion group: assert_isolation');
 
+select * from extensions.finish();
 rollback;

@@ -1,5 +1,11 @@
 import Link from "next/link";
-import { Activity, ArrowUpRight, ShieldCheck } from "lucide-react";
+import {
+  Activity,
+  ArrowUpRight,
+  CalendarDays,
+  ShieldCheck,
+} from "lucide-react";
+import { FloatingChip } from "@/components/ui-custom/floating-chip";
 
 export function AuthLayout({ eyebrow, title, description, children, footer }) {
   return (
@@ -37,7 +43,13 @@ export function AuthLayout({ eyebrow, title, description, children, footer }) {
               Find campus health services, keep track of appointments, and
               coordinate a timely response when help is needed.
             </p>
-            <div className="mt-9 flex items-start gap-3 rounded-2xl border border-[#dfece6] bg-white/80 p-4">
+            <FloatingChip
+              className="mt-7"
+              detail="Today, 2:30 PM"
+              icon={CalendarDays}
+              title="Next available"
+            />
+            <div className="mt-4 flex items-start gap-3 rounded-2xl border border-[#dfece6] bg-white/80 p-4">
               <span className="mt-0.5 grid size-9 shrink-0 place-items-center rounded-xl bg-[#e6f5ef] text-[#1f9d74]">
                 <ShieldCheck aria-hidden="true" size={18} />
               </span>

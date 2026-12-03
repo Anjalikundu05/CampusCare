@@ -1,4 +1,7 @@
+import { Suspense } from "react";
+import { connection } from "next/server";
 import { createClient } from "@/lib/supabase/server";
+import Loading from "../loading";
 
 function formatCreatedAt(value) {
   return new Intl.DateTimeFormat("en-IN", {
@@ -11,7 +14,8 @@ function formatCreatedAt(value) {
   }).format(new Date(value));
 }
 
-export default async function SimulatedSmsLogPage() {
+async function SimulatedSmsLogContent() {
+  await connection();
   const supabase = await createClient();
   const { data: messages, error } = await supabase
     .from("sent_messages")
@@ -76,5 +80,13 @@ export default async function SimulatedSmsLogPage() {
         </section>
       )}
     </div>
+  );
+}
+
+export default function SimulatedSmsLogPage() {
+  return (
+    <Suspense fallback={<Loading />}>
+      <SimulatedSmsLogContent />
+    </Suspense>
   );
 }

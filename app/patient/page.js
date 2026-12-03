@@ -10,9 +10,16 @@ import {
   ClipboardList,
   HeartPulse,
   ListChecks,
+  MapPin,
+  Stethoscope,
 } from "lucide-react";
 import { forbidden, redirect } from "next/navigation";
 import { connection } from "next/server";
+import { EmptyState } from "@/components/ui-custom/empty-state";
+import {
+  APPOINTMENT_CHANGE_CUTOFF_HOURS,
+  canChangeAppointment,
+} from "@/lib/appointments/booking-rules";
 import { DashboardQueue } from "./dashboard-queue";
 import {
   DashboardError,
@@ -22,23 +29,23 @@ import {
   UpcomingAppointments,
 } from "./dashboard-sections";
 import { getCurrentUser } from "@/lib/auth/current-user";
+import { formatCampusDateTime } from "@/lib/campus-time";
 import { createClient } from "@/lib/supabase/server";
 
 const quickActions = [
   {
     title: "Book an appointment",
-    description: "Choose a service and a time that works for you.",
-    label: "Book now",
+    description: "Choose an available campus health-service time.",
+    label: "Choose a time",
     icon: CalendarPlus,
-    href: "/patient/book-appointment",
+    href: "/patient/appointments?tab=book",
   },
   {
     title: "View appointments",
-    description: "Appointment management is coming soon.",
-    label: "Coming soon",
+    description: "Review upcoming visits and your appointment history.",
+    label: "View appointments",
     icon: CalendarCheck2,
-    href: "/patient/appointments",
-    disabled: true,
+    href: "/patient/appointments?tab=upcoming",
   },
   {
     title: "Check OPD queue",
@@ -49,12 +56,11 @@ const quickActions = [
   },
   {
     title: "Emergency assistance",
-    description: "Emergency reporting is not available in this release.",
-    label: "Coming soon",
+    description: "Send your campus location and request to on-duty responders.",
+    label: "Report now",
     icon: Ambulance,
     urgent: true,
     href: "/emergency",
-    disabled: true,
   },
 ];
 
@@ -82,7 +88,7 @@ function QuickActions() {
         </p>
       </div>
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        {quickActions.map(({ title, description, label, icon: Icon, urgent, href, disabled }) => (
+        {quickActions.map(({ title, description, label, icon: Icon, urgent, href }) => (
           <article
             className="flex min-w-0 flex-col rounded-2xl border border-border bg-white p-4 shadow-card"
             key={title}
@@ -98,24 +104,12 @@ function QuickActions() {
             <p className="mt-1 min-h-10 flex-1 text-xs leading-5 text-muted-text">
               {description}
             </p>
-            {href && !disabled ? (
-              <Link
-                className="mt-3 flex min-h-11 w-full items-center justify-center rounded-xl bg-primary px-4 text-xs font-semibold text-white transition-colors hover:bg-[#187f5e] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
-                href={href}
-              >
-                {label}
-              </Link>
-            ) : (
-              <button
-                aria-label={`${title}: ${label}`}
-                className="mt-3 min-h-11 w-full cursor-not-allowed rounded-xl border border-border bg-[#f7f9f8] px-4 text-xs font-semibold text-muted-text"
-                disabled
-                title={disabled ? `${title} is coming soon.` : undefined}
-                type="button"
-              >
-                {label}
-              </button>
-            )}
+            <Link
+              className="mt-3 flex min-h-11 w-full items-center justify-center rounded-xl bg-primary px-4 text-xs font-semibold text-white transition-colors hover:bg-[#187f5e] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+              href={href}
+            >
+              {label}
+            </Link>
           </article>
         ))}
       </div>
@@ -215,16 +209,91 @@ function EmergencyCard() {
           </p>
         </div>
       </div>
-      <button
-        aria-label="Emergency reporting is coming soon"
+      <Link
         className="inline-flex min-h-12 shrink-0 items-center justify-center gap-2 rounded-xl bg-danger px-5 text-sm font-bold text-white transition-colors hover:bg-[#bd3939] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-danger"
-        disabled
-        title="Emergency reporting is not available in this release."
-        type="button"
+        href="/emergency"
       >
-        Coming soon
+        Report emergency
         <ArrowUpRight aria-hidden="true" size={17} />
-      </button>
+      </Link>
+    </section>
+  );
+}
+
+function MedicalOfficerAvailability({ slots, error }) {
+  return (
+    <section aria-labelledby="availability-heading" id="availability">
+      <div className="mb-3 flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <h2 className="text-base font-semibold text-text" id="availability-heading">
+            Medical officer availability
+          </h2>
+          <p className="mt-1 text-xs text-muted-text">
+            Upcoming open times for campus health services.
+          </p>
+        </div>
+        <Link
+          className="inline-flex min-h-10 items-center rounded-lg px-3 text-xs font-semibold text-primary hover:bg-primary-soft"
+          href="/patient/appointments?tab=book"
+        >
+          View all times
+        </Link>
+      </div>
+      {error ? (
+        <DashboardError>
+          Medical officer availability could not be loaded. Please try again later.
+        </DashboardError>
+      ) : !slots.length ? (
+        <EmptyState
+          className="min-h-36"
+          description="New appointment times will appear here when an officer publishes availability."
+          icon={Stethoscope}
+          title="No open times available"
+        />
+      ) : (
+        <ul className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+          {slots.map((slot) => {
+            const officer = slot.officer_profiles;
+            return (
+              <li
+                className="rounded-2xl border border-border bg-white p-4 shadow-card"
+                key={slot.id}
+              >
+                <span className="grid size-9 place-items-center rounded-xl bg-primary-soft text-primary">
+                  <Stethoscope aria-hidden="true" size={17} />
+                </span>
+                <h3 className="mt-3 text-sm font-semibold text-text">
+                  {officer?.designation ?? "Medical officer"}
+                </h3>
+                <p className="mt-1 text-xs text-muted-text">
+                  {officer?.departments?.name ?? "Campus health services"}
+                </p>
+                <p className="mt-3 text-xs font-medium text-text">
+                  {formatCampusDateTime(slot.slot_start, {
+                    weekday: "short",
+                    day: "numeric",
+                    month: "short",
+                    hour: "numeric",
+                    minute: "2-digit",
+                  })}
+                </p>
+                {officer?.room_label ? (
+                  <p className="mt-1 flex items-center gap-1.5 text-[11px] text-muted-text">
+                    <MapPin aria-hidden="true" size={13} />
+                    {officer.room_label}
+                  </p>
+                ) : null}
+                <Link
+                  className="mt-3 inline-flex min-h-10 items-center text-xs font-semibold text-primary hover:underline"
+                  href={`/patient/appointments?tab=book&slot=${slot.id}`}
+                >
+                  Book this time
+                </Link>
+              </li>
+            );
+          })}
+        </ul>
+      )}
     </section>
   );
 }
@@ -287,10 +356,10 @@ async function PatientDashboard() {
   const visitsQuery = supabase
     .from("appointments")
     .select(
-      "id, status, availability_slots!appointments_slot_id_fkey!inner(slot_start), officer_profiles!appointments_officer_id_fkey(designation, departments(name))",
+      "id, reason_category, status, availability_slots!appointments_slot_id_fkey!inner(slot_start), officer_profiles!appointments_officer_id_fkey(designation, departments(name))",
     )
     .eq("patient_id", profile.id)
-    .eq("status", "completed")
+    .in("status", ["completed", "cancelled", "no_show"])
     .gte("availability_slots.slot_start", semesterStart)
     .lte("availability_slots.slot_start", now.toISOString())
     .order("slot_start", {
@@ -305,7 +374,7 @@ async function PatientDashboard() {
       head: true,
     })
     .eq("patient_id", profile.id)
-    .eq("status", "completed")
+    .in("status", ["completed", "cancelled", "no_show"])
     .gte("availability_slots.slot_start", semesterStart)
     .lte("availability_slots.slot_start", now.toISOString());
   const queueQuery = supabase.rpc("get_patient_dashboard_queue");
@@ -320,6 +389,19 @@ async function PatientDashboard() {
     .select("id", { count: "exact", head: true })
     .eq("user_id", profile.id)
     .is("read_at", null);
+  const availabilityQuery = supabase
+    .from("availability_slots")
+    .select(
+      "id, slot_start, slot_end, officer_profiles!availability_slots_officer_id_fkey(designation, room_label, departments(name))",
+    )
+    .eq("is_booked", false)
+    .gte("slot_start", now.toISOString())
+    .lt(
+      "slot_start",
+      new Date(now.getTime() + 14 * 24 * 60 * 60 * 1000).toISOString(),
+    )
+    .order("slot_start", { ascending: true })
+    .limit(4);
 
   const [
     { data: appointments, error: appointmentsError },
@@ -329,6 +411,7 @@ async function PatientDashboard() {
     { data: queue, error: queueError },
     { data: notifications, error: notificationsError },
     { count: unreadCount, error: unreadCountError },
+    { data: availabilitySlots, error: availabilityError },
   ] = await Promise.all([
     upcomingQuery,
     upcomingCountQuery,
@@ -337,6 +420,7 @@ async function PatientDashboard() {
     queueQuery,
     notificationsQuery,
     unreadCountQuery,
+    availabilityQuery,
   ]);
   const activeQueue = queue?.[0] ?? null;
   const officerIds = [
@@ -353,11 +437,17 @@ async function PatientDashboard() {
         .in("officer_id", officerIds)
         .eq("is_booked", false)
         .gte("slot_start", now.toISOString())
+        .lt(
+          "slot_start",
+          new Date(now.getTime() + 14 * 24 * 60 * 60 * 1000).toISOString(),
+        )
         .order("slot_start", { ascending: true })
         .limit(100)
     : { data: [], error: null };
   const appointmentsWithSlots = (appointments ?? []).map((appointment) => ({
     ...appointment,
+    canManage: canChangeAppointment(appointment.availability_slots?.slot_start),
+    cutoffHours: APPOINTMENT_CHANGE_CUTOFF_HOURS,
     availableSlots: (availableSlotsResult.data ?? []).filter(
       (slot) =>
         slot.officer_id === appointment.officer_profiles?.id &&
@@ -451,6 +541,10 @@ async function PatientDashboard() {
 
       <EmergencyCard />
       <QuickActions />
+      <MedicalOfficerAvailability
+        error={Boolean(availabilityError)}
+        slots={availabilitySlots ?? []}
+      />
 
       <div className="grid min-w-0 gap-5 xl:grid-cols-12">
         <div className="min-w-0 space-y-5 xl:col-span-8">
@@ -482,7 +576,9 @@ async function PatientDashboard() {
               <h2 className="text-base font-semibold text-text" id="visits-heading">
                 Recent visits
               </h2>
-              <p className="mt-1 text-xs text-muted-text">Completed appointments this calendar semester</p>
+              <p className="mt-1 text-xs text-muted-text">
+                Appointment history from this calendar semester
+              </p>
             </div>
             <RecentVisits error={Boolean(visitsError)} visits={visits ?? []} />
           </section>

@@ -53,3 +53,13 @@ test("restricted email registration rejects a different domain", () => {
     true,
   );
 });
+
+test("configured campus domain keeps demo account emails valid", () => {
+  const schema = createRegistrationSchema("campus.edu.in");
+  const result = schema.safeParse({
+    ...validRegistration,
+    collegeEmail: "patient01@campuscare.test",
+  });
+
+  assert.equal(result.success, true);
+});

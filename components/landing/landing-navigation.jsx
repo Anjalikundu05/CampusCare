@@ -1,14 +1,14 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import Link from "next/link";
 import { HeartHandshake, Menu, X } from "lucide-react";
 
 const navigationLinks = [
-  { label: "Home", href: "#home" },
   { label: "Services", href: "#services" },
+  { label: "Doctors", href: "#doctors" },
+  { label: "Emergency", href: "#emergency" },
   { label: "How It Works", href: "#how-it-works" },
-  { label: "About", href: "#about" },
 ];
 
 function CampusCareBrand() {
@@ -48,13 +48,22 @@ function NavigationLinks({ onNavigate, className = "" }) {
 
 export function LandingNavigation() {
   const [isOpen, setIsOpen] = useState(false);
+  const menuButtonRef = useRef(null);
 
   function closeMenu() {
     setIsOpen(false);
   }
 
   return (
-    <header className="border-b border-border bg-background">
+    <header
+      className="sticky top-0 z-30 border-b border-border bg-background"
+      onKeyDown={(event) => {
+        if (event.key === "Escape" && isOpen) {
+          closeMenu();
+          menuButtonRef.current?.focus();
+        }
+      }}
+    >
       <div className="mx-auto flex min-h-20 max-w-7xl items-center justify-between gap-5 px-5 sm:px-8">
         <CampusCareBrand />
 
@@ -71,9 +80,9 @@ export function LandingNavigation() {
           </Link>
           <Link
             className="inline-flex h-11 items-center justify-center rounded-xl bg-primary px-5 text-sm font-semibold text-white shadow-card transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 motion-reduce:transition-none"
-            href="/register"
+            href="/patient/book-appointment"
           >
-            Get Started
+            Book Appointment
           </Link>
         </div>
 
@@ -83,6 +92,7 @@ export function LandingNavigation() {
           aria-label={isOpen ? "Close navigation menu" : "Open navigation menu"}
           className="grid size-12 place-items-center rounded-xl border border-border bg-white text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary md:hidden"
           onClick={() => setIsOpen((open) => !open)}
+          ref={menuButtonRef}
           type="button"
         >
           {isOpen ? (
@@ -99,9 +109,6 @@ export function LandingNavigation() {
           isOpen ? "block" : "hidden"
         }`}
         id="mobile-navigation"
-        onKeyDown={(event) => {
-          if (event.key === "Escape") closeMenu();
-        }}
       >
         <NavigationLinks
           className="flex flex-col gap-1"
@@ -117,10 +124,10 @@ export function LandingNavigation() {
           </Link>
           <Link
             className="inline-flex h-12 items-center justify-center rounded-xl bg-primary px-4 text-sm font-semibold text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2"
-            href="/register"
+            href="/patient/book-appointment"
             onClick={closeMenu}
           >
-            Get Started
+            Book Appointment
           </Link>
         </div>
       </nav>

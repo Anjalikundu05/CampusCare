@@ -14,9 +14,7 @@ function copyCookies(source, target) {
 }
 
 function forbiddenResponse(request, refreshedResponse) {
-  const response = NextResponse.rewrite(new URL("/403", request.url), {
-    status: 403,
-  });
+  const response = NextResponse.redirect(new URL("/403", request.url));
   copyCookies(refreshedResponse, response);
   return response;
 }
